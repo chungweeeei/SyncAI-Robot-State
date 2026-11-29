@@ -38,20 +38,14 @@ use subscribers::Subscriptions;
 /// # Threading
 ///
 /// Everything runs on ONE rclrs [`Worker`]: the nine subscriptions, the three services, the
-/// publish timer and the get_mode poll timer. Callbacks on a worker never overlap, which gives the
-/// sample caches, the TF buffer, the health latches and the state machine exactly the protection the C++ version's `mutex_` gives them, with
-/// no lock to take.
+/// publish timer and the get_mode poll timer. Callbacks on a worker never overlap, so the sample
+/// caches, the TF buffer, the health latches, the state machine and the mode poll need no lock,
+/// and the node has none.
 ///
-/// The C++ gives its 10 Hz timer a second, `MutuallyExclusive` callback group, and that is not
-/// needed here. The reason it exists there is that `tf2_ros::Buffer::transform()` BLOCKS for the
-/// whole `transform_tolerance` whenever the transform is absent — which it is for as long as the
-/// localizer has not been relocalized — so the tick had to be kept off the thread serving the
-/// sensor callbacks. This port looks the pose up in its own in-memory [`tf::TfBuffer`], which is a
-/// few hash lookups and never blocks, and the mode poll is a readiness check plus an async send.
-/// With nothing left to block on, a second worker would buy a lock and nothing else.
-///
-/// The one exception is the `get_mode` response callback, which the executor runs on its own task
-/// pool rather than on the worker; it reaches a small `Mutex` inside [`ModePoll`] and nothing else.
+/// Nothing on the worker blocks: the pose is looked up in the in-memory [`tf::TfBuffer`], and the
+/// mode poll is a readiness check, an async send, and a reply collected on a later tick
+/// ([`ModePoll`]). Do not add a second worker without a blocking callback to justify it — it
+/// would buy a lock and nothing else.
 pub struct RobotStateNode {
     // Fields drop in declaration order: the timers stop firing before the subscriptions and the
     // worker that their callbacks run on go away.
@@ -125,10 +119,8 @@ impl Timers {
                     data.on_timer();
                 },
             )?,
-            // Shares the worker with the publish tick, unlike the C++ version where this timer is
-            // deliberately kept out of the timer callback group. There the point was that a slow
-            // poll must never delay a publish; here the poll cannot be slow — it checks readiness
-            // and sends asynchronously, and the answer arrives on the executor's task pool.
+            // Shares the worker with the publish tick: the poll cannot be slow — it checks
+            // readiness, sends asynchronously and collects the reply on a later tick.
             _mode_poll: worker.create_timer_repeating(
                 mode_poll_period,
                 |data: &mut RobotStateData| {

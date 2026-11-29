@@ -301,7 +301,7 @@ impl RobotStateData {
         }
     }
 
-    pub fn poll_mode(&self) {
+    pub fn poll_mode(&mut self) {
         self.mode_poll.tick();
     }
 

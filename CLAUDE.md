@@ -76,7 +76,7 @@ fakes cannot reach anything real.
 | `subscribers.rs` | The nine subscriptions and their QoS |
 | `services.rs` | `set_robot_state` / `begin_task` / `end_task`: the wiring and the handlers, on the same worker |
 | `lifecycle.rs` | **Pure** state machine: the operator's confirmation (a remembered `pose_epoch`), the running task, the latched failure; unit-tested |
-| `mode_poll.rs` | The `get_mode` client poll, its in-flight guard and the mode cache |
+| `mode_poll.rs` | The `get_mode` client poll: one request in flight, its reply collected on a later tick |
 | `tf.rs` | **Pure** TF buffer + lookup replacing `tf2_ros`; no ROS types, all unit-tested |
 | `health.rs` | **Pure** battery latches and the `state` rollup (`derive_status`); unit-tested |
 | `wifi.rs` | **Pure** `WifiStatus` -> `wifi_info` JSON string; unit-tested |
@@ -85,11 +85,11 @@ New logic that can be expressed over plain Rust types goes in `tf.rs` / `health.
 with unit tests; the ROS messages are converted at the subscription boundary so those tests need
 neither a ROS environment nor the robot.
 
-**Threading:** everything runs on ONE rclrs `Worker`, which is why there is no mutex anywhere
-except the small one in `mode_poll.rs` that the `get_mode` response callback reaches from the
-executor's task pool. Nothing on the worker blocks: the pose comes from the in-memory TF buffer and
-the mode poll is an asynchronous send. Do not add a second worker without a blocking callback to
-justify it — it would buy a lock and nothing else.
+**Threading:** everything runs on ONE rclrs `Worker`, which is why there is no mutex anywhere —
+the `get_mode` reply included, which the poll timer collects from the `Promise` its request
+returned. Nothing on the worker blocks: the pose comes from the in-memory TF buffer and the mode
+poll is an asynchronous send. Do not add a second worker without a blocking callback to justify
+it — it would buy a lock and nothing else.
 
 ## rclrs pitfalls (all hit in practice)
 
@@ -106,8 +106,11 @@ justify it — it would buy a lock and nothing else.
   type — use `Arc::<str>::from(s)`.
 - **No SIGINT handler**: Ctrl-C ends the process immediately and `Drop` does not run. A process
   backgrounded with `&` in a non-interactive shell script ignores SIGINT; send SIGTERM to stop it.
-- **No `prune_pending_requests` on a client.** An abandoned service request's callback stays in the
-  request board; `mode_poll.rs` documents what that costs here.
+- **No `prune_pending_requests` on a client.** A service request given up on stays in the
+  client's request board until its reply comes; `mode_poll.rs` documents what that costs here.
+- **A client's `call_then` callback runs on the executor's task pool, not on a worker**, so it
+  can only reach worker state through a lock. `Client::call` returns a `Promise` instead, which a
+  worker callback can `try_recv` on a later tick — how `mode_poll.rs` stays lock-free.
 - **`ros-env` versions**: the package uses `ros-env` 0.2 while rclrs uses 0.3 internally, and their
   message types are incompatible. Do not use rclrs helpers that return message types (e.g.
   `Time::to_ros_msg`); build them yourself from `Time::nsec`.

@@ -360,7 +360,7 @@ best-effort.
 │       ├── subscribers.rs  # the nine subscriptions and their QoS
 │       ├── services.rs     # set_robot_state / begin_task / end_task and their handlers
 │       ├── lifecycle.rs    # the robot's state machine                       (pure, unit-tested)
-│       ├── mode_poll.rs    # the get_mode client poll and its in-flight guard
+│       ├── mode_poll.rs    # the get_mode client poll, its reply collected on the worker
 │       ├── tf.rs           # the TF buffer and lookup that replace tf2_ros  (pure, unit-tested)
 │       ├── health.rs       # the battery latches and the `state` rollup      (pure, unit-tested)
 │       └── wifi.rs         # WifiStatus -> the wifi_info JSON string         (pure, unit-tested)
@@ -411,20 +411,22 @@ it any more. These are the choices that still constrain an edit.
   ignored: every value is read once, at startup.
 * **One worker, no callback groups.** The nine subscriptions, the three services and both timers
   run on a single rclrs `Worker`, whose callbacks never overlap, so the node's state needs no
-  lock. Nothing on it blocks: the pose comes from the in-memory TF buffer and the mode poll is an
-  asynchronous send. The one exception is the `get_mode` response callback, which the executor
-  runs on its own task pool and which reaches a small `Mutex` in `mode_poll.rs`.
+  lock, and has none. Nothing on it blocks: the pose comes from the in-memory TF buffer and the
+  mode poll is an asynchronous send whose reply the poll timer collects on a later tick, from the
+  `Promise` the request returned — rclrs would run a response *callback* on the executor's task
+  pool, outside the worker.
 * **The params YAML key is `/**`, not `/**/syncai_robot_state`.** rclrs only matches keys that are
   exactly `/**` or the node's full name (`/<robot_id>/syncai_robot_state`) and **does not expand
   wildcards**; `/**/syncai_robot_state` raises no error, it just silently falls back to the code
   defaults for everything.
 * **An abandoned `get_mode` request is not pruned.** rclrs has no `prune_pending_requests`, so when
-  a reply is lost mid-flight the in-flight guard still releases after 5 polls and a fresh request
-  goes out, but the dead callback stays in the client's request board. While sys_manager is simply
-  down, the readiness check stops us sending at all, so this costs one closure per lost reply.
-  Each request carries a generation number, so should the abandoned reply arrive after all it is
-  recognised and ignored rather than releasing the guard under its replacement or overwriting the
-  fresher answer.
+  a reply is lost mid-flight the request is given up on after 5 polls and a fresh one goes out,
+  but its entry stays in the client's request board. While sys_manager is simply down, the
+  readiness check stops us sending at all, so this costs one entry per lost reply. Giving up is
+  dropping the request's `Promise`: should the abandoned reply arrive after all, rclrs discards
+  it, so it cannot overwrite the fresher answer.
+* **`RobotState.mode` lags a mode switch by up to two poll periods**: one until the next request,
+  one until the tick that collects its reply.
 * **`wifi_info` is a JSON string whose bytes are a contract**: the backend parses it. It is built
   with serde_json, whose default map is a `BTreeMap`, so keys come out alphabetically ordered, and
   no sample is the literal string `null` — not `""`, not `{}`.
