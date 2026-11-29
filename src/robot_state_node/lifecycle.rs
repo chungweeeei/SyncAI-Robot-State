@@ -46,21 +46,14 @@ pub struct Localization {
     pub epoch: u64,
 }
 
-/// What latched ERROR. One variant today.
+/// What latched ERROR: a task that ended FAILED, the one cause there is.
 ///
-/// ERROR has more than one cause by design: a fault reported by syncai_driver_manager is to be
-/// the second (it has no such signal yet). When it comes it is a variant here, a subscription,
-/// and a `raise` beside [`Lifecycle::end_task`] — the latch, the refusals and the release do not
-/// change.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum FaultSource {
-    /// A task ended FAILED.
-    Task,
-}
-
+/// A fault reported by syncai_driver_manager is to be the second (it has no such signal yet).
+/// When it comes, give this a source — [`Lifecycle::message`] must not report a driver fault to
+/// the operator as a failed task — and a `raise` beside [`Lifecycle::end_task`]; the latch, the
+/// refusals and the release do not change.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Fault {
-    pub source: FaultSource,
     /// The task's id, for the log. Not shown to the operator.
     pub task_id: String,
     /// The reporter's own sentence (the failed step's error). May be empty.
@@ -280,7 +273,6 @@ impl Lifecycle {
             Outcome::Completed | Outcome::Canceled => Ended::Closed,
             Outcome::Failed => {
                 self.fault = Some(Fault {
-                    source: FaultSource::Task,
                     task_id: task_id.to_owned(),
                     reason: reason.trim().to_owned(),
                 });
@@ -296,9 +288,6 @@ impl Lifecycle {
     /// is the TF lookup's answer, as for [`Self::is_initialized`].
     pub fn message(&self, pose_available: bool) -> String {
         if let Some(fault) = &self.fault {
-            // Irrefutable while there is one source, and so a compile error the day a second
-            // is added: a driver fault must not be reported to the operator as a failed task.
-            let FaultSource::Task = fault.source;
             return if fault.reason.is_empty() {
                 "A task failed. Release the error before the robot takes another task.".to_owned()
             } else {
@@ -557,7 +546,6 @@ mod tests {
             Ended::Latched
         );
         let fault = Fault {
-            source: FaultSource::Task,
             task_id: "a".to_owned(),
             reason: "goal occupied".to_owned(),
         };

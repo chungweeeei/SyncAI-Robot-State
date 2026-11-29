@@ -214,9 +214,9 @@ bring the localizer up afresh beside it — and the safe one for a crash: it can
 confirmation, never invent one. The mapping session runs no localizer, so the robot is
 `UNINITIALIZED` for the whole run and still takes a task that needs no position.
 
-**ERROR has more than one cause by design.** Today the one cause is a failed task. A fault
+**ERROR is meant to have more than one cause.** Today the one cause is a failed task. A fault
 reported by `syncai_driver_manager` is to be the second; it has no such signal yet. When it does,
-it is a `FaultSource` variant, a subscription and one call — the latch, the refusals and the
+`Fault` gains a source, the node a subscription and one call — the latch, the refusals and the
 release do not change.
 
 Every transition and every refusal is logged with the values that decided it (the task id,
