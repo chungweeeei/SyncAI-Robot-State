@@ -166,6 +166,23 @@ pub struct Pose {
     pub yaw: f64,
 }
 
+/// The four frames [`TfBuffer::robot_pose`] reads a pose through.
+///
+/// TF frame names are not namespaced by ROS; the launch file prefixes `base`, `body` and `lidar`
+/// with `<robot_id>/` and leaves `global` as plain `map`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Frames {
+    /// The frame the pose is reported in.
+    pub global: String,
+    pub base: String,
+    /// Point-LIO's body frame, which is the lidar's built-in IMU: the one chain whose z still
+    /// climbs (see [`TfBuffer::height_through_lidar`]).
+    pub body: String,
+    /// The URDF's link for that IMU (the G23's `lidar_top_imu`), whose static `base -> lidar`
+    /// closes the body chain back onto the base.
+    pub lidar: String,
+}
+
 /// What [`TfBuffer::robot_pose`] answers: the pose `RobotState` reports, and whether its z is the
 /// real height.
 #[derive(Clone, Debug, PartialEq)]
@@ -375,21 +392,21 @@ impl TfBuffer {
         Ok(target_body.then(base_lidar.inverse()).translation[2])
     }
 
-    /// The pose `RobotState` reports: [`Self::pose_of`] `target <- base`, with its z replaced by
+    /// The pose `RobotState` reports: [`Self::pose_of`] `global <- base`, with its z replaced by
     /// [`Self::height_through_lidar`] whenever that chain is there.
     ///
     /// Only the planar lookup can fail this: it is what `localization_valid` means. A missing lidar
     /// chain (no Point-LIO yet, a wrong frame name) keeps the planar z and says why, so a pose is
     /// never withheld for the sake of its height.
-    pub fn robot_pose(
-        &self,
-        target: &str,
-        base: &str,
-        body: &str,
-        lidar: &str,
-    ) -> Result<ReportedPose, LookupError> {
-        let mut pose = self.pose_of(target, base)?;
-        let planar_z_reason = match self.height_through_lidar(target, base, body, lidar) {
+    pub fn robot_pose(&self, frames: &Frames) -> Result<ReportedPose, LookupError> {
+        let Frames {
+            global,
+            base,
+            body,
+            lidar,
+        } = frames;
+        let mut pose = self.pose_of(global, base)?;
+        let planar_z_reason = match self.height_through_lidar(global, base, body, lidar) {
             Ok(z) => {
                 pose.z = z;
                 None
@@ -660,6 +677,15 @@ mod tests {
     const LIO_ODOM: &str = "robot/pointlio_odom";
     const BODY: &str = "robot/pointlio_body";
 
+    fn frames() -> Frames {
+        Frames {
+            global: "map".into(),
+            base: BASE.into(),
+            body: BODY.into(),
+            lidar: LIDAR.into(),
+        }
+    }
+
     /// A rotation of `pitch` radians about Y.
     fn pitch_quaternion(pitch: f64) -> Quaternion {
         Quaternion {
@@ -724,7 +750,7 @@ mod tests {
 
         assert_close(buffer.pose_of("map", BASE).unwrap().z, 0.0);
 
-        let reported = buffer.robot_pose("map", BASE, BODY, LIDAR).unwrap();
+        let reported = buffer.robot_pose(&frames()).unwrap();
         assert_eq!(reported.planar_z_reason, None);
         assert_pose_close(
             reported.pose,
@@ -771,7 +797,7 @@ mod tests {
             .unwrap();
         buffer.insert(BASE, LIDAR, lidar_mount()).unwrap();
 
-        let reported = buffer.robot_pose("map", BASE, BODY, LIDAR).unwrap();
+        let reported = buffer.robot_pose(&frames()).unwrap();
         assert_eq!(
             reported.planar_z_reason,
             Some(LookupError::UnknownFrame(BODY.into()))
@@ -797,7 +823,7 @@ mod tests {
         buffer.links.remove(BASE);
 
         assert_eq!(
-            buffer.robot_pose("map", BASE, BODY, LIDAR),
+            buffer.robot_pose(&frames()),
             Err(LookupError::NotConnected {
                 target: "map".into(),
                 source: BASE.into(),

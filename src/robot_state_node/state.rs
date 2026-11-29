@@ -24,7 +24,7 @@ use super::lifecycle::{
 };
 use super::mode_poll::ModePoll;
 use super::parameters::Config;
-use super::tf::{InvalidTransform, ReportedPose, TfBuffer, Transform};
+use super::tf::{InvalidTransform, LookupError, ReportedPose, TfBuffer, Transform};
 use super::wifi::{self, WifiInfo};
 
 // The C++ throttles these at 2 s (TF) and 5 s (everything else); matched so the log reads the same
@@ -498,14 +498,12 @@ impl RobotStateData {
     /// There is a `map -> base_link` to report: the rollup's second condition for "initialized"
     /// ([`Rollup::initialized`]), asked here for the services, which run between ticks.
     fn pose_available(&self) -> bool {
-        self.tf
-            .robot_pose(
-                &self.config.global_frame,
-                &self.config.base_frame,
-                &self.config.body_frame,
-                &self.config.lidar_frame,
-            )
-            .is_ok()
+        self.robot_pose().is_ok()
+    }
+
+    /// The pose to report, off the TF tree as it is now.
+    fn robot_pose(&self) -> Result<ReportedPose, LookupError> {
+        self.tf.robot_pose(&self.config.frames)
     }
 
     fn rollup(&self, pose_available: bool) -> Status {
@@ -611,12 +609,7 @@ impl RobotStateData {
         // temperatures, precisely when an operator is trying to work out why the robot will not
         // localize. The message now goes out regardless, carrying an explicit "the pose is not
         // usable" marker instead.
-        match self.tf.robot_pose(
-            &self.config.global_frame,
-            &self.config.base_frame,
-            &self.config.body_frame,
-            &self.config.lidar_frame,
-        ) {
+        match self.robot_pose() {
             Ok(ReportedPose {
                 pose,
                 planar_z_reason,
@@ -635,8 +628,8 @@ impl RobotStateData {
                         self.logger.throttle(TF_LOG_THROTTLE),
                         "[RobotStateNode] Height through the lidar unavailable ({e}); reporting \
                          the z of TF {} -> {}, which is planar",
-                        self.config.global_frame,
-                        self.config.base_frame,
+                        self.config.frames.global,
+                        self.config.frames.base,
                     );
                 }
             }
@@ -649,8 +642,8 @@ impl RobotStateData {
                     self.logger.throttle(TF_LOG_THROTTLE),
                     "[RobotStateNode] TF {} -> {} unavailable ({e}); publishing robot_state with \
                      localization_valid=false",
-                    self.config.global_frame,
-                    self.config.base_frame,
+                    self.config.frames.global,
+                    self.config.frames.base,
                 );
             }
         }

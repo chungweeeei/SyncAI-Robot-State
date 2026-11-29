@@ -3,6 +3,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use super::health::{self, Thresholds};
+use super::tf::Frames;
 
 /// The range a rate parameter may turn into.
 ///
@@ -45,16 +46,7 @@ pub struct Config {
     /// Stamped into `RobotState.map`: the loaded map's bare name, from the INI's `[map] name` by
     /// way of the launch file (empty when the robot has no map), verbatim into the REST payload.
     pub map: String,
-    /// TF frame names are not namespaced by ROS; the launch file prefixes `base_frame`,
-    /// `body_frame` and `lidar_frame` with `<robot_id>/` and leaves `global_frame` as plain `map`.
-    pub global_frame: String,
-    pub base_frame: String,
-    /// Point-LIO's body frame, which is the lidar's built-in IMU: the one chain whose z still
-    /// climbs (see `TfBuffer::height_through_lidar`).
-    pub body_frame: String,
-    /// The URDF's link for that IMU (`lidar_top_imu`), whose static `base_frame -> lidar_frame`
-    /// closes the body chain back onto the base.
-    pub lidar_frame: String,
+    pub frames: Frames,
     pub battery_thresholds: Thresholds,
 }
 
@@ -247,10 +239,12 @@ impl Parameters {
         let config = Config {
             robot_id,
             map,
-            global_frame,
-            base_frame,
-            body_frame,
-            lidar_frame,
+            frames: Frames {
+                global: global_frame,
+                base: base_frame,
+                body: body_frame,
+                lidar: lidar_frame,
+            },
             battery_thresholds,
         };
         let wiring = Wiring {
@@ -264,10 +258,10 @@ impl Parameters {
             "[Parameters] robot_id: '{}', map: '{}', TF {} -> {}, height through {} / {}",
             config.robot_id,
             config.map,
-            config.global_frame,
-            config.base_frame,
-            config.body_frame,
-            config.lidar_frame,
+            config.frames.global,
+            config.frames.base,
+            config.frames.body,
+            config.frames.lidar,
         );
         log_info!(
             node.logger(),
