@@ -112,7 +112,7 @@ RELIABLE subscriber, so subscribing with the default rclcpp/rclpy QoS receives n
 | Parameter | Default | Set by the launch file |
 |---|---|---|
 | `robot_id` | `""` (yaml: `default_robot`) | `[system] robot_id` from the INI |
-| `map` | `""` | `[map] name` from the INI (an older INI's `[map] map` path → its directory name; no map named → `""`) |
+| `map` | `""` | `[map] name` from the INI (no map named → `""`) |
 | `global_frame` | `map` | — (stays unprefixed) |
 | `base_frame` | `base_link` | `<robot_id>/base_link` |
 | `body_frame` | `pointlio_body` | `<robot_id>/pointlio_body` (not in the C++ version) |

@@ -15,9 +15,7 @@
 #
 # The same INI names the loaded map in [map] name; the launch passes it as the `map` node parameter,
 # so the published RobotState.map is the map this instance loaded, without editing
-# robot_state_params.yaml. It used to read [map] map (a gridmap.yaml path, from map_server's era);
-# the workspace dropped that key on 2026-10-28 with 2D navigation, after which every robot
-# published the params file's stale default (dp2f_full) whatever map it had loaded.
+# robot_state_params.yaml.
 
 import configparser
 import os
@@ -125,25 +123,18 @@ def model_params(model: str) -> tuple[str, dict]:
 
 
 def read_map(config_path: str) -> str | None:
-    """The loaded map's bare name from the INI, as the workspace's launch files and the backend
-    read it.
+    """[map] name of the INI: the loaded map's bare name, as the workspace's launch files and the
+    backend read it.
 
-    [map] name first. An older INI with no `name` key falls back to the parent directory of its
-    [map] map path (map/dp2f/gridmap.yaml -> dp2f), the backend's same fallback. An INI that names
-    no map (an empty `name:` is a robot with no map yet, the first deployment's INI) returns "":
-    RobotState.map is then empty rather than some other map's name. None only when the INI cannot
-    be read, which leaves the params-file `map` in place.
+    An INI that names no map (an empty `name:` is a robot with no map yet, the first deployment's
+    INI) returns "": RobotState.map is then empty rather than some other map's name. None only
+    when the INI cannot be read, which leaves the params-file `map` in place.
     """
     config = configparser.ConfigParser()
     if not config.read(config_path):
         return None
 
     name = config.get("map", "name", fallback="").strip()
-    if not name:
-        yaml_path = config.get("map", "map", fallback="").strip()
-        if yaml_path:
-            name = os.path.basename(os.path.dirname(yaml_path))
-
     if not name:
         logger.info(f"No [map] name in '{config_path}'; publishing an empty RobotState.map")
         return ""
