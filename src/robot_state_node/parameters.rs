@@ -85,148 +85,171 @@ pub struct Topics {
 /// come from the params file and the launch file's overrides, which are applied at declaration
 /// time, before the parameter is locked.
 ///
-/// The handles are kept for the node's lifetime because a parameter is undeclared when its handle
-/// drops.
+/// Only the handles are held, by type and not by name: nothing reads a parameter after
+/// [`Parameters::declare`], but a parameter is undeclared when its handle drops, so they are kept
+/// for the node's lifetime.
 pub struct Parameters {
-    _robot_id: ReadOnlyParameter<Arc<str>>,
-    _map: ReadOnlyParameter<Arc<str>>,
-    _global_frame: ReadOnlyParameter<Arc<str>>,
-    _base_frame: ReadOnlyParameter<Arc<str>>,
-    _body_frame: ReadOnlyParameter<Arc<str>>,
-    _lidar_frame: ReadOnlyParameter<Arc<str>>,
-    _publish_rate: ReadOnlyParameter<f64>,
-    _mode_poll_rate: ReadOnlyParameter<f64>,
-    _low_battery_warn_percentage: ReadOnlyParameter<f64>,
-    _low_battery_clear_percentage: ReadOnlyParameter<f64>,
-    _topics: [ReadOnlyParameter<Arc<str>>; 6],
+    _text: Vec<ReadOnlyParameter<Arc<str>>>,
+    _number: Vec<ReadOnlyParameter<f64>>,
+}
+
+/// Declares one read-only parameter at a time: keeps its handle, hands back its value.
+struct Declarer<'a> {
+    node: &'a Node,
+    text: Vec<ReadOnlyParameter<Arc<str>>>,
+    number: Vec<ReadOnlyParameter<f64>>,
+}
+
+impl Declarer<'_> {
+    fn text(
+        &mut self,
+        name: &str,
+        default: &str,
+        description: &str,
+    ) -> Result<String, DeclarationError> {
+        let parameter = self
+            .node
+            .declare_parameter(name)
+            // Turbofished: nothing downstream pins the element type, so a bare
+            // Arc::from leaves the parameter as ReadOnlyParameter<Arc<_>>
+            .default(Arc::<str>::from(default))
+            .description(description)
+            .read_only()?;
+        let value = parameter.get().to_string();
+        self.text.push(parameter);
+        Ok(value)
+    }
+
+    fn number(
+        &mut self,
+        name: &str,
+        default: f64,
+        description: &str,
+    ) -> Result<f64, DeclarationError> {
+        let parameter = self
+            .node
+            .declare_parameter(name)
+            .default(default)
+            .description(description)
+            .read_only()?;
+        let value = parameter.get();
+        self.number.push(parameter);
+        Ok(value)
+    }
+
+    /// An input topic (see [`Topics`]). The defaults are the names hard-coded until 2026-11-24,
+    /// the G23's, so a node run without a model file subscribes as it always did.
+    fn topic(&mut self, name: &str, default: &str, from: &str) -> Result<String, DeclarationError> {
+        self.text(
+            name,
+            default,
+            &format!("{from} topic; relative = under <robot_id>, empty = not subscribed"),
+        )
+    }
 }
 
 impl Parameters {
     pub fn declare(node: &Node) -> Result<(Self, Config), DeclarationError> {
-        let text = |name: &str, default: &str, description: &str| {
-            node.declare_parameter(name)
-                // Turbofished: nothing downstream pins the element type, so a bare
-                // Arc::from leaves the parameter as ReadOnlyParameter<Arc<_>>
-                .default(Arc::<str>::from(default))
-                .description(description)
-                .read_only()
-        };
-        let number = |name: &str, default: f64, description: &str| {
-            node.declare_parameter(name)
-                .default(default)
-                .description(description)
-                .read_only()
+        let mut declare = Declarer {
+            node,
+            text: Vec::new(),
+            number: Vec::new(),
         };
 
-        let robot_id = text("robot_id", "", "stamped into RobotState.robot_id")?;
-        let map = text(
+        let robot_id = declare.text("robot_id", "", "stamped into RobotState.robot_id")?;
+        let map = declare.text(
             "map",
             "",
             "stamped into RobotState.map; the loaded map's bare name",
         )?;
-        let global_frame = text("global_frame", "map", "TF frame the pose is reported in")?;
-        let base_frame = text(
+        let global_frame =
+            declare.text("global_frame", "map", "TF frame the pose is reported in")?;
+        let base_frame = declare.text(
             "base_frame",
             "base_link",
             "TF frame of the robot; the launch file prefixes it with <robot_id>/",
         )?;
-        // Not in the C++ version: the height through the lidar is a widening (see the README).
-        let body_frame = text(
+        let body_frame = declare.text(
             "body_frame",
             "pointlio_body",
             "Point-LIO body (= the lidar's IMU) TF frame the robot's height is read through; the \
              launch file prefixes it with <robot_id>/",
         )?;
-        let lidar_frame = text(
+        let lidar_frame = declare.text(
             "lidar_frame",
             "lidar_top_imu",
             "URDF link of the lidar's IMU that ties body_frame back to base_frame; the launch file \
              prefixes it with <robot_id>/",
         )?;
-        let publish_rate = number("publish_rate", 1.0, "robot_state publish rate, in Hz")?;
+        let publish_rate =
+            declare.number("publish_rate", 1.0, "robot_state publish rate, in Hz")?;
         // Deliberately decoupled from publish_rate rather than tied to it: every get_mode call
         // makes sys_manager spawn `byobu has-session` subprocesses, and the mode only changes over
         // a tens-of-seconds switch. Raising publish_rate must not drag this up with it.
-        let mode_poll_rate = number("mode_poll_rate", 1.0, "get_mode poll rate, in Hz")?;
-        let low_battery_warn_percentage = number(
+        let mode_poll_rate = declare.number("mode_poll_rate", 1.0, "get_mode poll rate, in Hz")?;
+        let low_battery_warn_percentage = declare.number(
             "low_battery_warn_percentage",
             health::DEFAULT_WARN_PERCENTAGE,
             "latch state=WARNING below this battery percentage (0-100)",
         )?;
-        let low_battery_clear_percentage = number(
+        let low_battery_clear_percentage = declare.number(
             "low_battery_clear_percentage",
             health::DEFAULT_CLEAR_PERCENTAGE,
             "release the WARNING latch above this battery percentage (0-100)",
         )?;
-        // The input topics (see Topics). The defaults are the names hard-coded until 2026-11-24,
-        // the G23's, so a node run without a model file subscribes as it always did.
-        let topic = |name: &str, default: &str, from: &str| {
-            text(
-                name,
-                default,
-                &format!("{from} topic; relative = under <robot_id>, empty = not subscribed"),
-            )
+        let topics = Topics {
+            odom: declare.topic("odom_topic", "odom", "nav_msgs/Odometry (forward speed)")?,
+            battery_state: declare.topic(
+                "battery_state_topic",
+                "battery_state",
+                "sensor_msgs/BatteryState",
+            )?,
+            wifi_status: declare.topic(
+                "wifi_status_topic",
+                "wifi_status",
+                "syncai_common/WifiStatus",
+            )?,
+            motor_states: declare.topic(
+                "motor_states_topic",
+                "motor_states_low_rate",
+                "syncai_common/MotorStates",
+            )?,
+            mode: declare.topic(
+                "mode_topic",
+                "mode",
+                "std_msgs/Int32MultiArray (gait controller state)",
+            )?,
+            safety_locked: declare.topic(
+                "safety_locked_topic",
+                "safety_locked",
+                "std_msgs/Bool (safety lock, latched)",
+            )?,
         };
-        let odom_topic = topic("odom_topic", "odom", "nav_msgs/Odometry (forward speed)")?;
-        let battery_state_topic = topic(
-            "battery_state_topic",
-            "battery_state",
-            "sensor_msgs/BatteryState",
-        )?;
-        let wifi_status_topic = topic(
-            "wifi_status_topic",
-            "wifi_status",
-            "syncai_common/WifiStatus",
-        )?;
-        let motor_states_topic = topic(
-            "motor_states_topic",
-            "motor_states_low_rate",
-            "syncai_common/MotorStates",
-        )?;
-        let mode_topic = topic(
-            "mode_topic",
-            "mode",
-            "std_msgs/Int32MultiArray (gait controller state)",
-        )?;
-        let safety_locked_topic = topic(
-            "safety_locked_topic",
-            "safety_locked",
-            "std_msgs/Bool (safety lock, latched)",
-        )?;
 
-        let battery_thresholds = Thresholds::new(
-            low_battery_warn_percentage.get(),
-            low_battery_clear_percentage.get(),
-        )
-        .unwrap_or_else(|invalid| {
-            let fallback = Thresholds::default();
-            log_error!(
-                node.logger(),
-                "[Parameters] {invalid}; falling back to {:.1}/{:.1}",
-                fallback.warn(),
-                fallback.clear(),
-            );
-            fallback
-        });
+        let battery_thresholds =
+            Thresholds::new(low_battery_warn_percentage, low_battery_clear_percentage)
+                .unwrap_or_else(|invalid| {
+                    let fallback = Thresholds::default();
+                    log_error!(
+                        node.logger(),
+                        "[Parameters] {invalid}; falling back to {:.1}/{:.1}",
+                        fallback.warn(),
+                        fallback.clear(),
+                    );
+                    fallback
+                });
 
         let config = Config {
-            robot_id: robot_id.get().to_string(),
-            map: map.get().to_string(),
-            global_frame: global_frame.get().to_string(),
-            base_frame: base_frame.get().to_string(),
-            body_frame: body_frame.get().to_string(),
-            lidar_frame: lidar_frame.get().to_string(),
-            publish_period: period_from_rate(publish_rate.get()),
-            mode_poll_period: period_from_rate(mode_poll_rate.get()),
+            robot_id,
+            map,
+            global_frame,
+            base_frame,
+            body_frame,
+            lidar_frame,
+            publish_period: period_from_rate(publish_rate),
+            mode_poll_period: period_from_rate(mode_poll_rate),
             battery_thresholds,
-            topics: Topics {
-                odom: odom_topic.get().to_string(),
-                battery_state: battery_state_topic.get().to_string(),
-                wifi_status: wifi_status_topic.get().to_string(),
-                motor_states: motor_states_topic.get().to_string(),
-                mode: mode_topic.get().to_string(),
-                safety_locked: safety_locked_topic.get().to_string(),
-            },
+            topics,
         };
 
         log_info!(
@@ -263,24 +286,8 @@ impl Parameters {
 
         Ok((
             Self {
-                _robot_id: robot_id,
-                _map: map,
-                _global_frame: global_frame,
-                _base_frame: base_frame,
-                _body_frame: body_frame,
-                _lidar_frame: lidar_frame,
-                _publish_rate: publish_rate,
-                _mode_poll_rate: mode_poll_rate,
-                _low_battery_warn_percentage: low_battery_warn_percentage,
-                _low_battery_clear_percentage: low_battery_clear_percentage,
-                _topics: [
-                    odom_topic,
-                    battery_state_topic,
-                    wifi_status_topic,
-                    motor_states_topic,
-                    mode_topic,
-                    safety_locked_topic,
-                ],
+                _text: declare.text,
+                _number: declare.number,
             },
             config,
         ))
