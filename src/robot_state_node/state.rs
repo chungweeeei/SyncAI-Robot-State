@@ -47,7 +47,7 @@ pub struct RobotStateData {
     mode_poll: ModePoll,
 
     tf: TfBuffer,
-    latch: LowBatteryLatch,
+    low_battery: LowBatteryLatch,
     /// The robot's state machine. Advanced by `localization_status` and by the three services;
     /// read by the rollup in [`Self::build_state`]. `lifecycle.rs` has what it is and why it
     /// lives in this node.
@@ -96,7 +96,7 @@ impl RobotStateData {
             logger,
             mode_poll,
             tf: TfBuffer::default(),
-            latch: LowBatteryLatch::default(),
+            low_battery: LowBatteryLatch::default(),
             lifecycle: Lifecycle::default(),
             odom_velocity: None,
             battery_percentage: None,
@@ -123,17 +123,17 @@ impl RobotStateData {
     /// `charge` is its `power_supply_status`, which advances the [`ChargingLatch`]. Logged on a
     /// change of the latch only.
     pub fn accept_battery(&mut self, percentage: f32, charge: ChargeReading) {
-        self.battery_percentage = Some(f64::from(percentage) * 100.0);
+        let percentage = f64::from(percentage) * 100.0;
+        self.battery_percentage = Some(percentage);
         if let Some(charging) = self.charging.update(charge) {
             log_info!(
                 &self.logger,
-                "[RobotStateNode] battery {} at {:.1}%",
+                "[RobotStateNode] battery {} at {percentage:.1}%",
                 if charging {
                     "charging; state -> CHARGING"
                 } else {
                     "discharging; no longer CHARGING"
                 },
-                f64::from(percentage) * 100.0,
             );
         }
     }
@@ -514,7 +514,7 @@ impl RobotStateData {
             initialized: Rollup::initialized(self.lifecycle.is_confirmed(), pose_available),
             running: self.lifecycle.task().is_some(),
             charging: self.charging.is_engaged(),
-            low_battery: self.latch.is_engaged(),
+            low_battery: self.low_battery.is_engaged(),
         })
     }
 
@@ -536,7 +536,7 @@ impl RobotStateData {
     /// — which is also why the state machine's own transitions call [`Self::publish`] and not
     /// this.
     pub fn on_timer(&mut self) {
-        self.update_health_latch();
+        self.update_low_battery();
         self.publish();
     }
 
@@ -558,9 +558,9 @@ impl RobotStateData {
         self.mode_poll.tick();
     }
 
-    fn update_health_latch(&mut self) {
+    fn update_low_battery(&mut self) {
         let change = self
-            .latch
+            .low_battery
             .update(self.battery_percentage, self.config.battery_thresholds);
 
         match change {
@@ -568,7 +568,7 @@ impl RobotStateData {
             LatchChange::NoUsableSample { sample: None } => log_warn!(
                 self.logger.throttle(SAMPLE_LOG_THROTTLE),
                 "[RobotStateNode] No battery_state received yet; holding low_battery latch at {}",
-                self.latch.is_engaged(),
+                self.low_battery.is_engaged(),
             ),
             LatchChange::NoUsableSample {
                 sample: Some(percentage),
@@ -576,7 +576,7 @@ impl RobotStateData {
                 self.logger.throttle(SAMPLE_LOG_THROTTLE),
                 "[RobotStateNode] Unusable battery sample ({percentage}%); holding low_battery \
                  latch at {}",
-                self.latch.is_engaged(),
+                self.low_battery.is_engaged(),
             ),
             LatchChange::Engaged(percentage) => log_warn!(
                 &self.logger,
@@ -592,7 +592,7 @@ impl RobotStateData {
     }
 
     /// Build the message from the current TF and cached samples. A pure read of the latch —
-    /// advancing it is [`Self::update_health_latch`]'s job.
+    /// advancing it is [`Self::update_low_battery`]'s job.
     fn build_state(&self) -> RobotState {
         let mut msg = RobotState {
             // Whole SECONDS, because this field is passed verbatim to GET /api/v1/robot/state. It
