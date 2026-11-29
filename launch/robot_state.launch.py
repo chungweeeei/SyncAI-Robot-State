@@ -161,7 +161,7 @@ def launch_setup(context, *args, **kwargs):
         "base_frame": f"{robot_id}/base_link",
         "body_frame": f"{robot_id}/pointlio_body",
         # The model's link that closes the body chain back onto the base, prefixed here like the
-        # other frames (the G23's lidar_top_imu, its lidar's IMU; the M20's lidar_link). Written
+        # other frames (the G23's lidar_top_imu, its lidar's IMU; the M20's imu). Written
         # into the launch until 2026-11-24.
         "lidar_frame": f"{robot_id}/{model['lidar_frame']}",
     }

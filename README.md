@@ -109,7 +109,7 @@ RELIABLE subscriber, so subscribing with the default rclcpp/rclpy QoS receives n
 | `global_frame` | `map` | — (stays unprefixed) |
 | `base_frame` | `base_link` | `<robot_id>/base_link` |
 | `body_frame` | `pointlio_body` | `<robot_id>/pointlio_body` |
-| `lidar_frame` | `lidar_top_imu` | `<robot_id>/` + the model file's value (G23 `lidar_top_imu`, M20 `lidar_link`) |
+| `lidar_frame` | `lidar_top_imu` | `<robot_id>/` + the model file's value (G23 `lidar_top_imu`, M20 `imu`) |
 | `odom_topic` … `safety_locked_topic` | the G23's names (table above) | — (the model file) |
 | `publish_rate` | `1.0` Hz | — (params file only) |
 | `mode_poll_rate` | `1.0` Hz | — (params file only) |
@@ -125,9 +125,10 @@ are the G23's. `g23.yaml` holds the names hard-coded until then. `m20.yaml` (DEE
 keeps the same names — `motor_states_low_rate` has no publisher there (the vendor's joint data is a
 drdds type this node does not read; `battery_state` is `syncai_driver_manager`'s re-publication of
 the vendor's `/BATTERY_DATA`) — leaves `mode_topic` empty (the vendor's gait state is `drdds/MotionState`, only
-in the integrator's drdds), and sets `lidar_frame: lidar_link`, the vendor's merged-cloud frame at
-`base_link`'s origin, 0.0435 m below the M20's IMU that Point-LIO's body is: the reported height is
-that much off, `imu` is the exact link. A new model's file needs a colcon build.
+in the integrator's drdds), and sets `lidar_frame: imu`, the vendor's body IMU that Point-LIO's
+body frame is there and the link `syncai_lio_bridge` closes on too — not `lidar_link`, the
+merged cloud's frame at `base_link`'s origin, through which the height reads 0.0435 m high. A new
+model's file needs a colcon build.
 
 All are **load-time only** and declared read-only, so `ros2 param set` is rejected rather than
 silently ignored. A `low_battery_clear_percentage` at or below the warn value is rejected at

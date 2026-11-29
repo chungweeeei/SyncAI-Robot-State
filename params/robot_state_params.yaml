@@ -34,7 +34,7 @@
     # chain is missing. Not in the C++ version. lidar_frame was lidar_top until 2026-10, when
     # syncai_bringup split the lidar (lidar_top) from its IMU (lidar_top_imu, t_il ~5 cm away).
     body_frame: "pointlio_body"
-    # lidar_frame: in the model's file (the G23's lidar_top_imu, the M20's lidar_link); the launch
+    # lidar_frame: in the model's file (the G23's lidar_top_imu, the M20's imu); the launch
     # prefixes it with <robot_id>/.
     # Publish rate for robot_state, in Hz. 1 Hz, also the code default, because the readers are
     # operators watching joint temperatures or chasing a localization dropout, and a once-a-second

@@ -23,8 +23,8 @@
     safety_locked_topic: "safety_locked"
 
     # The URDF link that closes the height chain (map -> pointlio_body, then base_link ->
-    # lidar_frame). lidar_link: the vendor's merged-cloud frame at base_link's origin in M20.urdf.
-    # Point-LIO's body frame on the M20 is its IMU, though, which M20.urdf has as `imu`, 0.0435 m
-    # above lidar_link: the height RobotState reports is that much off. `imu` is the exact link
-    # if it matters.
-    lidar_frame: "lidar_link"
+    # lidar_frame): Point-LIO's body frame on the M20 is the vendor's body IMU, which
+    # syncai_bringup's M20.urdf has as `imu` -- the link syncai_lio_bridge closes on too. Not
+    # lidar_link, the merged cloud's frame at base_link's origin: through it the height reads
+    # 0.0435 m high. The launch prefixes it with <robot_id>/.
+    lidar_frame: "imu"
