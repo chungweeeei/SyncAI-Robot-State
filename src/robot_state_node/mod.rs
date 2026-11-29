@@ -66,11 +66,7 @@ pub struct RobotStateNode {
 
 impl RobotStateNode {
     pub fn new(node: Node) -> Result<Self, Box<dyn Error>> {
-        let (parameters, config) = Parameters::declare(&node)?;
-        let publish_period = config.publish_period;
-        let mode_poll_period = config.mode_poll_period;
-        // Cloned before config moves into the worker's payload
-        let topics = config.topics.clone();
+        let (parameters, config, wiring) = Parameters::declare(&node)?;
 
         // Relative name, so it lands on <robot_id>/robot_state and stays inside this robot's
         // namespace like every other topic in the stack.
@@ -91,9 +87,9 @@ impl RobotStateNode {
             ModePoll::create(&node)?,
         ));
 
-        let subscriptions = Subscriptions::create(&worker, &topics, node.logger())?;
+        let subscriptions = Subscriptions::create(&worker, &wiring.topics, node.logger())?;
         let services = Services::create(&worker)?;
-        let timers = Timers::create(&worker, publish_period, mode_poll_period)?;
+        let timers = Timers::create(&worker, wiring.publish_period, wiring.mode_poll_period)?;
 
         log_info!(
             node.logger(),

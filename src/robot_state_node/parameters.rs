@@ -34,11 +34,12 @@ pub fn period_from_rate(rate_hz: f64) -> Duration {
     Duration::from_secs_f64(seconds.clamp(MIN_PERIOD.as_secs_f64(), MAX_PERIOD.as_secs_f64()))
 }
 
-/// The effective values the node runs on, after clamping and validation.
+/// The effective values the node runs on, after validation: what the worker's payload reads on
+/// every tick.
 ///
-/// Held as plain owned values rather than read through the parameter handles on every tick: they
-/// cannot change (see [`Parameters`]), and the battery thresholds may differ from what was
-/// declared when the supplied pair was rejected.
+/// Held as plain owned values rather than read through the parameter handles: they cannot change
+/// (see [`Parameters`]), and the battery thresholds may differ from what was declared when the
+/// supplied pair was rejected.
 pub struct Config {
     pub robot_id: String,
     /// Stamped into `RobotState.map`: the loaded map's bare name, from the INI's `[map] name` by
@@ -54,10 +55,15 @@ pub struct Config {
     /// The URDF's link for that IMU (`lidar_top_imu`), whose static `base_frame -> lidar_frame`
     /// closes the body chain back onto the base.
     pub lidar_frame: String,
+    pub battery_thresholds: Thresholds,
+}
+
+/// What is read once, to wire the node up, and never again: where to subscribe and how often the
+/// two timers fire. Kept out of [`Config`] so the payload does not carry it for the node's life.
+pub struct Wiring {
+    pub topics: Topics,
     pub publish_period: Duration,
     pub mode_poll_period: Duration,
-    pub battery_thresholds: Thresholds,
-    pub topics: Topics,
 }
 
 /// The input topics (2026-11-24), per robot model: params/models/<robot_model>.yaml sets them,
@@ -66,7 +72,6 @@ pub struct Config {
 /// skips that subscription (the M20's `mode`: nothing publishes it in a form this node reads),
 /// and the RobotState fields it feeds stay at their defaults, as they do while a publisher is
 /// missing. `/tf` and `/tf_static` are not here: they are global by definition.
-#[derive(Debug, Clone)]
 pub struct Topics {
     pub odom: String,
     pub battery_state: String,
@@ -149,7 +154,7 @@ impl Declarer<'_> {
 }
 
 impl Parameters {
-    pub fn declare(node: &Node) -> Result<(Self, Config), DeclarationError> {
+    pub fn declare(node: &Node) -> Result<(Self, Config, Wiring), DeclarationError> {
         let mut declare = Declarer {
             node,
             text: Vec::new(),
@@ -246,10 +251,12 @@ impl Parameters {
             base_frame,
             body_frame,
             lidar_frame,
+            battery_thresholds,
+        };
+        let wiring = Wiring {
+            topics,
             publish_period: period_from_rate(publish_rate),
             mode_poll_period: period_from_rate(mode_poll_rate),
-            battery_thresholds,
-            topics,
         };
 
         log_info!(
@@ -266,8 +273,8 @@ impl Parameters {
             node.logger(),
             "[Parameters] publish every {:?}, get_mode poll every {:?}, \
              low battery: warn below {:.1}%, clear above {:.1}%",
-            config.publish_period,
-            config.mode_poll_period,
+            wiring.publish_period,
+            wiring.mode_poll_period,
             config.battery_thresholds.warn(),
             config.battery_thresholds.clear(),
         );
@@ -276,12 +283,12 @@ impl Parameters {
             node.logger(),
             "[Parameters] topics: odom '{}', battery_state '{}', wifi_status '{}', \
              motor_states '{}', mode '{}', safety_locked '{}'",
-            config.topics.odom,
-            config.topics.battery_state,
-            config.topics.wifi_status,
-            config.topics.motor_states,
-            config.topics.mode,
-            config.topics.safety_locked,
+            wiring.topics.odom,
+            wiring.topics.battery_state,
+            wiring.topics.wifi_status,
+            wiring.topics.motor_states,
+            wiring.topics.mode,
+            wiring.topics.safety_locked,
         );
 
         Ok((
@@ -290,6 +297,7 @@ impl Parameters {
                 _number: declare.number,
             },
             config,
+            wiring,
         ))
     }
 }
