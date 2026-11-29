@@ -19,7 +19,6 @@ use ros_env::syncai_common::srv::{
     SetRobotState, SetRobotState_Request, SetRobotState_Response,
 };
 
-use super::health::Rollup;
 use super::lifecycle::{BeginRefusal, Begun, Ended, Outcome, Released, Target};
 use super::state::RobotStateData;
 
@@ -149,11 +148,11 @@ impl RobotStateData {
     /// `begin_task`: may this task start? See [`Lifecycle::begin_task`].
     fn begin_task(&mut self, request: BeginTask_Request) -> BeginTask_Response {
         let pose_available = self.pose_available();
-        let initialized = Rollup::initialized(self.lifecycle.is_confirmed(), pose_available);
-        match self
-            .lifecycle
-            .begin_task(&request.task_id, request.needs_localization, initialized)
-        {
+        match self.lifecycle.begin_task(
+            &request.task_id,
+            request.needs_localization,
+            pose_available,
+        ) {
             Ok(Begun::Started) => {
                 log_info!(
                     &self.logger,

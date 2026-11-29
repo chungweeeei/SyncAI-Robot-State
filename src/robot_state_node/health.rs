@@ -231,8 +231,8 @@ impl Status {
 pub struct Rollup {
     /// A failure is latched (`Lifecycle::fault`).
     pub error: bool,
-    /// An operator has confirmed the position AND there is a pose to report. See
-    /// [`Rollup::initialized`].
+    /// An operator has confirmed the position AND there is a pose to report
+    /// (`Lifecycle::is_initialized`).
     pub initialized: bool,
     /// A task is running (`Lifecycle::task`).
     pub running: bool,
@@ -241,21 +241,6 @@ pub struct Rollup {
     pub charging: bool,
     /// The [`LowBatteryLatch`].
     pub low_battery: bool,
-}
-
-impl Rollup {
-    /// The one definition of "initialized", shared by the rollup and by `begin_task`'s gate so
-    /// that the published state and the answer a task gets cannot disagree.
-    ///
-    /// `confirmed` is the operator's confirmation of the localizer's current estimate.
-    /// `pose_available` is the old meaning of UNINITIALIZED, kept as a second condition: with no
-    /// `map -> base_link` the pose in the message is a zero placeholder, and a state that claimed
-    /// otherwise would be lying about the very field beside it. In practice it cannot hold a
-    /// confirmed robot back — a converged guess needs the odometry the transform comes with —
-    /// which is why it can be a condition here without being a reason given to the operator.
-    pub fn initialized(confirmed: bool, pose_available: bool) -> bool {
-        confirmed && pose_available
-    }
 }
 
 /// Most-severe-first.
@@ -408,14 +393,6 @@ mod tests {
             Status::Warning
         );
         assert_eq!(derive_status(AT_REST), Status::Idle);
-    }
-
-    #[test]
-    fn initialized_needs_both_the_confirmation_and_a_pose() {
-        assert!(Rollup::initialized(true, true));
-        assert!(!Rollup::initialized(true, false));
-        assert!(!Rollup::initialized(false, true));
-        assert!(!Rollup::initialized(false, false));
     }
 
     #[test]

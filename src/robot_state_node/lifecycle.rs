@@ -169,6 +169,20 @@ impl Lifecycle {
         }
     }
 
+    /// The one definition of "initialized", shared by the rollup, by [`Self::begin_task`]'s gate
+    /// and by [`Self::message`], so that the published state, the answer a task gets and the
+    /// sentence beside them cannot disagree.
+    ///
+    /// `pose_available` is the TF lookup's answer and the old meaning of UNINITIALIZED, kept as a
+    /// second condition: with no `map -> base_link` the pose in the message is a zero
+    /// placeholder, and a state that claimed otherwise would be lying about the very field beside
+    /// it. In practice it cannot hold a confirmed robot back — a converged guess needs the
+    /// odometry the transform comes with — which is why it can be a condition here without being
+    /// a reason given to the operator.
+    pub fn is_initialized(&self, pose_available: bool) -> bool {
+        self.is_confirmed() && pose_available
+    }
+
     /// There is an estimate an operator could confirm.
     pub fn is_converged(&self) -> bool {
         self.converged().is_ok()
@@ -214,8 +228,8 @@ impl Lifecycle {
 
     /// May this task start? An acceptance is also the transition: the task is running on return.
     ///
-    /// `initialized` is the rollup's own answer (confirmed, and a pose to report), passed in so
-    /// that the gate and the published `state` cannot disagree.
+    /// `pose_available` is the TF lookup's answer; the gate is [`Self::is_initialized`], the same
+    /// answer the rollup publishes.
     ///
     /// The retry is recognised before anything else is judged: a caller whose first answer was
     /// lost must get the same one, or it reads BUSY against itself and — having been told no —
@@ -228,7 +242,7 @@ impl Lifecycle {
         &mut self,
         task_id: &str,
         needs_localization: bool,
-        initialized: bool,
+        pose_available: bool,
     ) -> Result<Begun, BeginRefusal> {
         if self.task.as_deref() == Some(task_id) {
             return Ok(Begun::AlreadyRunning);
@@ -236,7 +250,7 @@ impl Lifecycle {
         if let Some(fault) = &self.fault {
             return Err(BeginRefusal::ErrorLatched(fault.clone()));
         }
-        if needs_localization && !initialized {
+        if needs_localization && !self.is_initialized(pose_available) {
             return Err(BeginRefusal::NotInitialized);
         }
         if let Some(running) = &self.task {
@@ -279,7 +293,7 @@ impl Lifecycle {
     /// task runs; empty when the state's own name says it all.
     ///
     /// Shown verbatim by the console, so it names no node, topic, service or id. `pose_available`
-    /// is the TF lookup's answer, the rollup's other half of "initialized".
+    /// is the TF lookup's answer, as for [`Self::is_initialized`].
     pub fn message(&self, pose_available: bool) -> String {
         if let Some(fault) = &self.fault {
             // Irrefutable while there is one source, and so a compile error the day a second
@@ -294,7 +308,7 @@ impl Lifecycle {
                 )
             };
         }
-        if !self.is_confirmed() || !pose_available {
+        if !self.is_initialized(pose_available) {
             return match self.converged() {
                 Err(NotConverged::NoLocalizer) => {
                     "The robot has no position estimate yet.".to_owned()
@@ -443,8 +457,9 @@ mod tests {
     fn a_task_that_drives_needs_a_confirmed_position() {
         let mut lifecycle = Lifecycle::default();
         lifecycle.accept_localization(located(7, true));
+        // A pose is there to report, and still nobody has confirmed it.
         assert_eq!(
-            lifecycle.begin_task("move", true, false),
+            lifecycle.begin_task("move", true, true),
             Err(BeginRefusal::NotInitialized)
         );
         // Refused, so nothing is running and nothing is latched.
@@ -483,8 +498,29 @@ mod tests {
         lifecycle.begin_task("a", true, true).unwrap();
         lifecycle.accept_localization(located(8, false));
         assert_eq!(
-            lifecycle.begin_task("a", true, false),
+            lifecycle.begin_task("a", true, true),
             Ok(Begun::AlreadyRunning)
+        );
+    }
+
+    #[test]
+    fn initialized_needs_both_the_confirmation_and_a_pose() {
+        let mut lifecycle = Lifecycle::default();
+        lifecycle.accept_localization(located(7, true));
+        assert!(!lifecycle.is_initialized(true));
+        assert!(!lifecycle.is_initialized(false));
+
+        lifecycle.set_state(Target::Idle).unwrap();
+        assert!(lifecycle.is_initialized(true));
+        // Confirmed, with no `map -> base_link` to report: the gate and the message say so too.
+        assert!(!lifecycle.is_initialized(false));
+        assert_eq!(
+            lifecycle.begin_task("move", true, false),
+            Err(BeginRefusal::NotInitialized)
+        );
+        assert_eq!(
+            lifecycle.message(false),
+            "The robot has no position estimate yet."
         );
     }
 

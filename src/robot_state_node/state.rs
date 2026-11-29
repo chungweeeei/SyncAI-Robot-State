@@ -248,8 +248,8 @@ impl RobotStateData {
         }
     }
 
-    /// There is a `map -> base_link` to report: the rollup's second condition for "initialized"
-    /// ([`Rollup::initialized`]), asked here for the services, which run between ticks.
+    /// There is a `map -> base_link` to report: the second condition for "initialized"
+    /// ([`Lifecycle::is_initialized`]), asked here for the services, which run between ticks.
     pub(super) fn pose_available(&self) -> bool {
         self.robot_pose().is_ok()
     }
@@ -262,7 +262,7 @@ impl RobotStateData {
     fn rollup(&self, pose_available: bool) -> Status {
         health::derive_status(Rollup {
             error: self.lifecycle.fault().is_some(),
-            initialized: Rollup::initialized(self.lifecycle.is_confirmed(), pose_available),
+            initialized: self.lifecycle.is_initialized(pose_available),
             running: self.lifecycle.task().is_some(),
             charging: self.charging.is_engaged(),
             low_battery: self.low_battery.is_engaged(),
