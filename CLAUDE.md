@@ -72,9 +72,9 @@ fakes cannot reach anything real.
 | --- | --- |
 | `mod.rs` | Wiring: parameters → publisher → one worker → nine subscriptions + three services + two timers |
 | `parameters.rs` | The load-time parameters (all read-only), and Hz -> period |
-| `state.rs` | The worker payload, sample intake, the three service handlers, the latch tick and `build_state()` |
+| `state.rs` | The worker payload, sample intake, the latch tick and `build_state()` |
 | `subscribers.rs` | The nine subscriptions and their QoS |
-| `services.rs` | `set_robot_state` / `begin_task` / `end_task`, on the same worker |
+| `services.rs` | `set_robot_state` / `begin_task` / `end_task`: the wiring and the handlers, on the same worker |
 | `lifecycle.rs` | **Pure** state machine: the operator's confirmation (a remembered `pose_epoch`), the running task, the latched failure; unit-tested |
 | `mode_poll.rs` | The `get_mode` client poll, its in-flight guard and the mode cache |
 | `tf.rs` | **Pure** TF buffer + lookup replacing `tf2_ros`; no ROS types, all unit-tested |

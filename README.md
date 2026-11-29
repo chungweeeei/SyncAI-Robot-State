@@ -355,9 +355,9 @@ best-effort.
 │   └── robot_state_node/
 │       ├── mod.rs          # wiring: parameters → publisher → one worker → subscriptions + timers
 │       ├── parameters.rs   # the load-time parameters, and Hz -> period
-│       ├── state.rs        # the worker payload, sample intake, the service handlers, and the build-and-publish tick
+│       ├── state.rs        # the worker payload, sample intake, and the build-and-publish tick
 │       ├── subscribers.rs  # the nine subscriptions and their QoS
-│       ├── services.rs     # set_robot_state / begin_task / end_task, on the same worker
+│       ├── services.rs     # set_robot_state / begin_task / end_task and their handlers
 │       ├── lifecycle.rs    # the robot's state machine                       (pure, unit-tested)
 │       ├── mode_poll.rs    # the get_mode client poll and its in-flight guard
 │       ├── tf.rs           # the TF buffer and lookup that replace tf2_ros  (pure, unit-tested)

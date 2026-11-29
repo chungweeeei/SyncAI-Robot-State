@@ -1,7 +1,7 @@
 //! The robot's state machine: whether an operator has confirmed the position, whether a task is
 //! running, whether a failure is latched — and so whether a task may start.
 //!
-//! Pure: no ROS types, no clock, no logging. The services in `state.rs` call in, log what came
+//! Pure: no ROS types, no clock, no logging. The handlers in `services.rs` call in, log what came
 //! back and publish; [`super::health::derive_status`] rolls the facts held here up with the
 //! battery into the one `state` the message carries.
 //!

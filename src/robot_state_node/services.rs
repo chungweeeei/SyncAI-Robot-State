@@ -13,10 +13,14 @@
 //! handler does blocks, each is a few comparisons and a publish.
 
 use rclrs::*;
+use ros_env::syncai_common::msg::RobotStatus;
 use ros_env::syncai_common::srv::{
-    BeginTask, BeginTask_Request, EndTask, EndTask_Request, SetRobotState, SetRobotState_Request,
+    BeginTask, BeginTask_Request, BeginTask_Response, EndTask, EndTask_Request, EndTask_Response,
+    SetRobotState, SetRobotState_Request, SetRobotState_Response,
 };
 
+use super::health::Rollup;
+use super::lifecycle::{BeginRefusal, Begun, Ended, Outcome, Released, Target};
 use super::state::RobotStateData;
 
 pub struct Services {
@@ -44,4 +48,262 @@ impl Services {
             )?,
         })
     }
+}
+
+/// The handlers: each maps the request, asks [`super::lifecycle::Lifecycle`], logs what came back
+/// with the values that decided it, and publishes at once on a transition.
+impl RobotStateData {
+    /// `set_robot_state`: the operator's switch. See [`Lifecycle::set_state`] for the rules.
+    fn set_robot_state(&mut self, request: SetRobotState_Request) -> SetRobotState_Response {
+        let target = match request.state {
+            RobotStatus::IDLE => Target::Idle,
+            RobotStatus::UNINITIALIZED => Target::Uninitialized,
+            other => {
+                log_warn!(
+                    &self.logger,
+                    "[RobotStateNode] set_robot_state refused: state {other} cannot be asked \
+                     for (only IDLE = {} and UNINITIALIZED = {}; the rest are derived)",
+                    RobotStatus::IDLE,
+                    RobotStatus::UNINITIALIZED,
+                );
+                return SetRobotState_Response {
+                    success: false,
+                    code: SetRobotState_Response::INVALID_TARGET,
+                    message: "Only a confirmed or an unconfirmed position can be asked for."
+                        .to_owned(),
+                    state: self.status_code(),
+                };
+            }
+        };
+
+        match self.lifecycle.set_state(target) {
+            Ok(released) => {
+                self.log_switch(target, &released);
+                // Now, not on the next tick: the caller's very next read of robot_state should
+                // show what it just did.
+                self.publish();
+                SetRobotState_Response {
+                    success: true,
+                    code: SetRobotState_Response::NONE,
+                    message: switch_sentence(target, &released),
+                    state: self.status_code(),
+                }
+            }
+            Err(why) => {
+                log_warn!(
+                    &self.logger,
+                    "[RobotStateNode] set_robot_state(IDLE) refused: {why:?} (localization: \
+                     {:?}); the state stays {}",
+                    self.lifecycle.localization(),
+                    self.status().name(),
+                );
+                SetRobotState_Response {
+                    success: false,
+                    code: SetRobotState_Response::NOT_CONVERGED,
+                    message: why.sentence().to_owned(),
+                    state: self.status_code(),
+                }
+            }
+        }
+    }
+
+    fn log_switch(&self, target: Target, released: &Released) {
+        let epoch = self.lifecycle.localization().map(|l| l.epoch);
+        match target {
+            Target::Idle => log_info!(
+                &self.logger,
+                "[RobotStateNode] position confirmed by the operator at pose_epoch {:?}; state \
+                 -> {}",
+                epoch,
+                self.status().name(),
+            ),
+            Target::Uninitialized => log_info!(
+                &self.logger,
+                "[RobotStateNode] position confirmation withdrawn by the operator; state -> {}",
+                self.status().name(),
+            ),
+        }
+        if let Some(fault) = &released.fault {
+            log_info!(
+                &self.logger,
+                "[RobotStateNode] error released by the operator (task '{}' had failed: {})",
+                fault.task_id,
+                if fault.reason.is_empty() {
+                    "no reason given"
+                } else {
+                    &fault.reason
+                },
+            );
+        }
+        if let Some(task) = &released.task {
+            // Either a run whose end_task never came, or a switch under a live task that the
+            // backend should have refused. From here the two look the same; say so.
+            log_warn!(
+                &self.logger,
+                "[RobotStateNode] task '{task}' was still counted as running and has been \
+                 dropped by the operator's switch; a later end_task for it will be ignored",
+            );
+        }
+    }
+
+    /// `begin_task`: may this task start? See [`Lifecycle::begin_task`].
+    fn begin_task(&mut self, request: BeginTask_Request) -> BeginTask_Response {
+        let pose_available = self.pose_available();
+        let initialized = Rollup::initialized(self.lifecycle.is_confirmed(), pose_available);
+        match self
+            .lifecycle
+            .begin_task(&request.task_id, request.needs_localization, initialized)
+        {
+            Ok(Begun::Started) => {
+                log_info!(
+                    &self.logger,
+                    "[RobotStateNode] task '{}' accepted (needs localization: {}); state -> {}",
+                    request.task_id,
+                    request.needs_localization,
+                    self.status().name(),
+                );
+                self.publish();
+                BeginTask_Response {
+                    accepted: true,
+                    code: BeginTask_Response::NONE,
+                    message: "The task was accepted.".to_owned(),
+                }
+            }
+            Ok(Begun::AlreadyRunning) => {
+                log_info!(
+                    &self.logger,
+                    "[RobotStateNode] task '{}' asked to begin again and is already running; \
+                     accepted again (a retried call)",
+                    request.task_id,
+                );
+                BeginTask_Response {
+                    accepted: true,
+                    code: BeginTask_Response::NONE,
+                    message: "The task is already running.".to_owned(),
+                }
+            }
+            Err(refusal) => {
+                let (code, message) = match &refusal {
+                    BeginRefusal::ErrorLatched(_) => (
+                        BeginTask_Response::ERROR_LATCHED,
+                        "The robot refused the task: an earlier task failed and the error has \
+                         not been released.",
+                    ),
+                    BeginRefusal::NotInitialized => (
+                        BeginTask_Response::NOT_INITIALIZED,
+                        "The robot refused the task: its position on the map has not been \
+                         confirmed by an operator.",
+                    ),
+                    BeginRefusal::Busy { .. } => (
+                        BeginTask_Response::BUSY,
+                        "The robot refused the task: another task is running.",
+                    ),
+                };
+                log_warn!(
+                    &self.logger,
+                    "[RobotStateNode] task '{}' refused: {refusal:?} (needs localization: {}, \
+                     position confirmed: {}, pose available: {pose_available}, localization: \
+                     {:?}); the state stays {}",
+                    request.task_id,
+                    request.needs_localization,
+                    self.lifecycle.is_confirmed(),
+                    self.lifecycle.localization(),
+                    self.status().name(),
+                );
+                BeginTask_Response {
+                    accepted: false,
+                    code,
+                    message: message.to_owned(),
+                }
+            }
+        }
+    }
+
+    /// `end_task`: how an accepted task ended. See [`Lifecycle::end_task`].
+    fn end_task(&mut self, request: EndTask_Request) -> EndTask_Response {
+        let outcome = match request.outcome {
+            EndTask_Request::COMPLETED => Outcome::Completed,
+            EndTask_Request::FAILED => Outcome::Failed,
+            EndTask_Request::CANCELED => Outcome::Canceled,
+            other => {
+                // 0 is deliberately no outcome (EndTask.srv): a request nobody filled in must
+                // not close a task as completed.
+                log_warn!(
+                    &self.logger,
+                    "[RobotStateNode] end_task for '{}' refused: outcome {other} is not one of \
+                     COMPLETED / FAILED / CANCELED; nothing changed",
+                    request.task_id,
+                );
+                return EndTask_Response {
+                    success: false,
+                    message: "The report names no outcome.".to_owned(),
+                };
+            }
+        };
+
+        match self
+            .lifecycle
+            .end_task(&request.task_id, outcome, &request.reason)
+        {
+            Ended::Closed => {
+                log_info!(
+                    &self.logger,
+                    "[RobotStateNode] task '{}' ended {outcome:?}; state -> {}",
+                    request.task_id,
+                    self.status().name(),
+                );
+                self.publish();
+                EndTask_Response {
+                    success: true,
+                    message: "The task was closed.".to_owned(),
+                }
+            }
+            Ended::Latched => {
+                log_error!(
+                    &self.logger,
+                    "[RobotStateNode] task '{}' FAILED ({}); state -> ERROR, latched: every \
+                     task is refused until an operator releases it with set_robot_state",
+                    request.task_id,
+                    if request.reason.trim().is_empty() {
+                        "no reason given"
+                    } else {
+                        request.reason.trim()
+                    },
+                );
+                self.publish();
+                EndTask_Response {
+                    success: true,
+                    message: "The task was closed and the error is held.".to_owned(),
+                }
+            }
+            Ended::NotRunning => {
+                log_warn!(
+                    &self.logger,
+                    "[RobotStateNode] end_task({outcome:?}) for '{}' ignored: the robot is \
+                     running {}. Nothing changed, and no error is latched from it",
+                    request.task_id,
+                    self.lifecycle
+                        .task()
+                        .map_or_else(|| "no task".to_owned(), |t| format!("task '{t}'")),
+                );
+                EndTask_Response {
+                    success: false,
+                    message: "The robot is not running that task.".to_owned(),
+                }
+            }
+        }
+    }
+}
+
+/// What the operator is told their switch did. Shown verbatim by the console.
+fn switch_sentence(target: Target, released: &Released) -> String {
+    let mut sentence = match target {
+        Target::Idle => "The robot's position is confirmed.",
+        Target::Uninitialized => "The robot's position is no longer confirmed.",
+    }
+    .to_owned();
+    if released.fault.is_some() {
+        sentence.push_str(" The error was released.");
+    }
+    sentence
 }
