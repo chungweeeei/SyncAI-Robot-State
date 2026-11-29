@@ -4,23 +4,24 @@
 # Bare /** key, as the shared file: rclrs does not expand /**/syncai_robot_state.
 /**:
   ros__parameters:
-    # Same relative names as the G23's:
+    # The G23's relative names, where the M20 has a publisher:
     #   odom          syncai_lio_bridge
     #   battery_state syncai_driver_manager, re-published from the vendor's /BATTERY_DATA
     #   wifi_status   syncai_sys_manager
-    #   motor_states  NO publisher: the vendor's /JOINTS_DATA_10HZ is drdds/msg/JointsData
     #   safety_locked syncai_driver_manager
-    # A topic with no publisher leaves its RobotState fields at their defaults; a source that
-    # republishes the vendor's data in these types is a change of name here only.
     odom_topic: "odom"
     battery_state_topic: "battery_state"
     wifi_status_topic: "wifi_status"
-    motor_states_topic: "motor_states_low_rate"
-    # Skipped: the gait state is the vendor's /MOTION_STATE, whose type (drdds/msg/MotionState)
-    # is only in the integrator's drdds, not DEEP Robotics' sdk_deploy this stack builds.
-    # RobotState.low_level_mode's policy / motion states stay 0.
-    mode_topic: ""
     safety_locked_topic: "safety_locked"
+
+    # Not subscribed, each for want of a publisher in a type this node reads. The RobotState
+    # fields they feed stay at their defaults: motor_status empty, low_level_mode's policy and
+    # motion states 0. A source that republishes the vendor's data in these types is a name here.
+    #   motor_states  the vendor's /JOINTS_DATA_10HZ is drdds/msg/JointsData
+    #   mode          the vendor's /MOTION_STATE is drdds/msg/MotionState, which is only in the
+    #                 integrator's drdds, not DEEP Robotics' sdk_deploy this stack builds
+    motor_states_topic: ""
+    mode_topic: ""
 
     # The URDF link that closes the height chain (map -> pointlio_body, then base_link ->
     # lidar_frame): Point-LIO's body frame on the M20 is the vendor's body IMU, which
