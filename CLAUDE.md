@@ -1,23 +1,23 @@
 # CLAUDE.md
 
 The ROS 2 package `syncai_robot_state`, written in Rust (`rclrs` 0.8): it aggregates the robot's
-status sources into one `syncai_common/RobotState` at 1 Hz. It is a port of
-`~/Desktop/Projects/SyncAI-Robot-Workspace/src/syncai_robot_state` (C++ / rclcpp), and **its
-external interface must stay identical to the C++ version** (node name `syncai_robot_state`,
-executable `robot_state_node`, parameter names, topics, message types, QoS, the `get_mode` client):
-`syncai_backend` depends on it. There are two deliberate exceptions. The `safety_locked`
-subscription feeding `low_level_mode.safety_state`, which the C++ version lacks because the topic
-itself is Rust-only in syncai_driver_manager. And `localization_status.position.z`, read through
-Point-LIO's body frame and the URDF's link for it, the lidar's IMU (two more frame parameters,
-`body_frame` / `lidar_frame` = `lidar_top_imu`) because the planar `map -> base_link` both versions take x / y / yaw from reports 0
-on every storey. Any further deviation goes in the same README list. When behaviour is in doubt, the C++ version is authoritative; the
-README's "Differences from the C++ version" lists every knowing deviation and must stay complete.
+status sources into one `syncai_common/RobotState` at 1 Hz, and owns the robot's state machine
+(`set_robot_state` / `begin_task` / `end_task`).
+
+**Its external interface is a contract with `syncai_backend`**, which is out of tree: the node name
+`syncai_robot_state`, the executable `robot_state_node`, parameter names, topics, message types,
+QoS, the three services and the `get_mode` client. Widening a field is free; changing or removing
+one is a cross-repository change. The README's "Interfaces" and "The state machine" are the
+reference, and its "Design notes" lists the choices that still constrain an edit.
+
+The node began as a port of a C++ (rclcpp) node that no longer exists. Nothing is checked against
+it any more: when behaviour is in doubt, the README and the tests are authoritative.
 
 Its sibling is SyncAI-Robot-Driver-Manager (also Rust/rclrs), whose layout and conventions this
 repo copies.
 
 **The repo root is the package itself** (`package.xml` and `Cargo.toml` are at the root); the
-Workspace pulls it into `src/syncai_robot_state` with vcstool (replacing the C++ version).
+Workspace pulls it into `src/syncai_robot_state` with vcstool.
 `interface.repos` and `.devcontainer/` are only for developing this repo on its own. There is no
 Makefile or docker-compose.
 
@@ -87,8 +87,8 @@ neither a ROS environment nor the robot.
 
 **Threading:** everything runs on ONE rclrs `Worker`, which is why there is no mutex anywhere
 except the small one in `mode_poll.rs` that the `get_mode` response callback reaches from the
-executor's task pool. The C++ needs two callback groups because `tf2_ros::Buffer::transform()`
-blocks; nothing in this port blocks. Do not add a second worker without a blocking callback to
+executor's task pool. Nothing on the worker blocks: the pose comes from the in-memory TF buffer and
+the mode poll is an asynchronous send. Do not add a second worker without a blocking callback to
 justify it — it would buy a lock and nothing else.
 
 ## rclrs pitfalls (all hit in practice)
@@ -148,6 +148,6 @@ justify it — it would buy a lock and nothing else.
   lets a consumer read "confirmed" off `state`. Keep `begin_task` idempotent per task id and
   `end_task` a no-op for an unknown one — the backend's retries rely on both. README, "The state
   machine".
-- Known open questions, inherited from the C++ version: `low_level_mode` carries no freshness
+- Known open questions: `low_level_mode` carries no freshness
   information, and `ERROR` has one cause (a failed task) until syncai_driver_manager reports faults. The
   README's "Known limits" section records why each one is still open.
