@@ -19,8 +19,9 @@ use ros_env::syncai_common::srv::{
     SetRobotState, SetRobotState_Request, SetRobotState_Response,
 };
 
+use super::health::Status;
 use super::lifecycle::{BeginRefusal, Begun, Ended, Outcome, Released, Target};
-use super::state::RobotStateData;
+use super::state::{RobotStateData, status_code};
 
 pub struct Services {
     _set_robot_state: WorkerService<SetRobotState, RobotStateData>,
@@ -70,14 +71,15 @@ impl RobotStateData {
                     code: SetRobotState_Response::INVALID_TARGET,
                     message: "Only a confirmed or an unconfirmed position can be asked for."
                         .to_owned(),
-                    state: self.status_code(),
+                    state: status_code(self.status()),
                 };
             }
         };
 
         match self.lifecycle.set_state(target) {
             Ok(released) => {
-                self.log_switch(target, &released);
+                let status = self.status();
+                self.log_switch(target, &released, status);
                 // Now, not on the next tick: the caller's very next read of robot_state should
                 // show what it just did.
                 self.publish();
@@ -85,28 +87,29 @@ impl RobotStateData {
                     success: true,
                     code: SetRobotState_Response::NONE,
                     message: switch_sentence(target, &released),
-                    state: self.status_code(),
+                    state: status_code(status),
                 }
             }
             Err(why) => {
+                let status = self.status();
                 log_warn!(
                     &self.logger,
                     "[RobotStateNode] set_robot_state(IDLE) refused: {why:?} (localization: \
                      {:?}); the state stays {}",
                     self.lifecycle.localization(),
-                    self.status().name(),
+                    status.name(),
                 );
                 SetRobotState_Response {
                     success: false,
                     code: SetRobotState_Response::NOT_CONVERGED,
                     message: why.sentence().to_owned(),
-                    state: self.status_code(),
+                    state: status_code(status),
                 }
             }
         }
     }
 
-    fn log_switch(&self, target: Target, released: &Released) {
+    fn log_switch(&self, target: Target, released: &Released, status: Status) {
         let epoch = self.lifecycle.localization().map(|l| l.epoch);
         match target {
             Target::Idle => log_info!(
@@ -114,12 +117,12 @@ impl RobotStateData {
                 "[RobotStateNode] position confirmed by the operator at pose_epoch {:?}; state \
                  -> {}",
                 epoch,
-                self.status().name(),
+                status.name(),
             ),
             Target::Uninitialized => log_info!(
                 &self.logger,
                 "[RobotStateNode] position confirmation withdrawn by the operator; state -> {}",
-                self.status().name(),
+                status.name(),
             ),
         }
         if let Some(fault) = &released.fault {
@@ -159,7 +162,7 @@ impl RobotStateData {
                     "[RobotStateNode] task '{}' accepted (needs localization: {}); state -> {}",
                     request.task_id,
                     request.needs_localization,
-                    self.status().name(),
+                    self.rollup(pose_available).name(),
                 );
                 self.publish();
                 BeginTask_Response {
@@ -207,7 +210,7 @@ impl RobotStateData {
                     request.needs_localization,
                     self.lifecycle.is_confirmed(),
                     self.lifecycle.localization(),
-                    self.status().name(),
+                    self.rollup(pose_available).name(),
                 );
                 BeginTask_Response {
                     accepted: false,

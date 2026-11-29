@@ -259,7 +259,7 @@ impl RobotStateData {
         self.tf.robot_pose(&self.config.frames)
     }
 
-    fn rollup(&self, pose_available: bool) -> Status {
+    pub(super) fn rollup(&self, pose_available: bool) -> Status {
         health::derive_status(Rollup {
             error: self.lifecycle.fault().is_some(),
             initialized: self.lifecycle.is_initialized(pose_available),
@@ -271,10 +271,6 @@ impl RobotStateData {
 
     pub(super) fn status(&self) -> Status {
         self.rollup(self.pose_available())
-    }
-
-    pub(super) fn status_code(&self) -> u8 {
-        status_code(self.status())
     }
 
     // --- the tick ------------------------------------------------------------------------------
@@ -448,7 +444,7 @@ impl RobotStateData {
     }
 }
 
-fn status_code(status: Status) -> u8 {
+pub(super) fn status_code(status: Status) -> u8 {
     match status {
         Status::Error => RobotStatus::ERROR,
         Status::Uninitialized => RobotStatus::UNINITIALIZED,
