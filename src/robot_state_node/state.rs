@@ -296,7 +296,7 @@ impl RobotStateData {
                     "[RobotStateNode] set_robot_state(IDLE) refused: {why:?} (localization: \
                      {:?}); the state stays {}",
                     self.lifecycle.localization(),
-                    status_name(self.status()),
+                    self.status().name(),
                 );
                 SetRobotState_Response {
                     success: false,
@@ -316,12 +316,12 @@ impl RobotStateData {
                 "[RobotStateNode] position confirmed by the operator at pose_epoch {:?}; state \
                  -> {}",
                 epoch,
-                status_name(self.status()),
+                self.status().name(),
             ),
             Target::Uninitialized => log_info!(
                 &self.logger,
                 "[RobotStateNode] position confirmation withdrawn by the operator; state -> {}",
-                status_name(self.status()),
+                self.status().name(),
             ),
         }
         if let Some(fault) = &released.fault {
@@ -361,7 +361,7 @@ impl RobotStateData {
                     "[RobotStateNode] task '{}' accepted (needs localization: {}); state -> {}",
                     request.task_id,
                     request.needs_localization,
-                    status_name(self.status()),
+                    self.status().name(),
                 );
                 self.publish();
                 BeginTask_Response {
@@ -409,7 +409,7 @@ impl RobotStateData {
                     request.needs_localization,
                     self.lifecycle.is_confirmed(),
                     self.lifecycle.localization(),
-                    status_name(self.status()),
+                    self.status().name(),
                 );
                 BeginTask_Response {
                     accepted: false,
@@ -451,7 +451,7 @@ impl RobotStateData {
                     &self.logger,
                     "[RobotStateNode] task '{}' ended {outcome:?}; state -> {}",
                     request.task_id,
-                    status_name(self.status()),
+                    self.status().name(),
                 );
                 self.publish();
                 EndTask_Response {
@@ -703,18 +703,6 @@ fn status_code(status: Status) -> u8 {
         Status::Charging => RobotStatus::CHARGING,
         Status::Warning => RobotStatus::WARNING,
         Status::Idle => RobotStatus::IDLE,
-    }
-}
-
-/// The constant's name, for the log: a line that says "state -> 4" sends its reader to the .msg.
-fn status_name(status: Status) -> &'static str {
-    match status {
-        Status::Error => "ERROR",
-        Status::Uninitialized => "UNINITIALIZED",
-        Status::Running => "RUNNING",
-        Status::Charging => "CHARGING",
-        Status::Warning => "WARNING",
-        Status::Idle => "IDLE",
     }
 }
 

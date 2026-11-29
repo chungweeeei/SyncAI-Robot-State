@@ -210,6 +210,21 @@ pub enum Status {
     Idle,
 }
 
+impl Status {
+    /// The `RobotStatus` constant's name, for the log: a line that says "state -> 4" sends its
+    /// reader to the .msg.
+    pub fn name(self) -> &'static str {
+        match self {
+            Status::Error => "ERROR",
+            Status::Uninitialized => "UNINITIALIZED",
+            Status::Running => "RUNNING",
+            Status::Charging => "CHARGING",
+            Status::Warning => "WARNING",
+            Status::Idle => "IDLE",
+        }
+    }
+}
+
 /// Everything the rollup reads, named: five bools in a row at a call site are five chances to
 /// pass them in the wrong order, and every wrong order type-checks.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
