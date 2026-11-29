@@ -37,14 +37,6 @@
     body_frame: "pointlio_body"
     # lidar_frame: in the model's file (the G23's lidar_top_imu, the M20's lidar_link); the launch
     # prefixes it with <robot_id>/.
-    # TF lookup tolerance in seconds.
-    #
-    # Carried for parity with the C++ version, where it has no effect either: the lookup is gated
-    # by a non-blocking canTransform() and runs at the latest available time, so the tolerance only
-    # ever applied to a race between the two calls. This port looks up in its own in-memory buffer,
-    # where that race does not exist. In particular it does NOT expire a stale transform — see the
-    # note at the top of src/robot_state_node/tf.rs.
-    transform_tolerance: 0.1
     # Publish rate for robot_state, in Hz. The code default is 10.0; this was lowered to 1 Hz
     # because the readers are operators watching joint temperatures or chasing a localization
     # dropout, and a once-a-second status aggregate is plenty for that — anything needing

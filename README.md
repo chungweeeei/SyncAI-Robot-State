@@ -118,7 +118,6 @@ RELIABLE subscriber, so subscribing with the default rclcpp/rclpy QoS receives n
 | `body_frame` | `pointlio_body` | `<robot_id>/pointlio_body` (not in the C++ version) |
 | `lidar_frame` | `lidar_top_imu` | `<robot_id>/` + the model file's value (G23 `lidar_top_imu`, M20 `lidar_link`; not in the C++ version; `lidar_top` until 2026-10) |
 | `odom_topic` … `safety_locked_topic` | the G23's names (table above) | — (the model file) |
-| `transform_tolerance` | `0.1` | — (carried for parity; has no effect — see below) |
 | `publish_rate` | `10.0` Hz | — (params file only; **the shipped file says `1.0`**) |
 | `mode_poll_rate` | `1.0` Hz | — (params file only) |
 | `low_battery_warn_percentage` | `20.0` % | — (params file only) |
@@ -422,10 +421,9 @@ robot, the same split `protocol.rs` has in syncai_driver_manager.
   * **Consequence, shared with the C++ version but not stated there:** once `map -> base_link` has
     been seen ONCE, `localization_valid` stays true forever, even if the localizer dies and the
     pose freezes. tf2 would not catch it either — it never drops the newest entry for a frame.
-  * **`transform_tolerance` therefore has no effect**, in either version. In the C++ the
-    non-blocking `canTransform()` gate means it only ever applied to a race between the check and
-    the call; here the lookup is a few hash lookups against an in-memory map, so that race does not
-    exist. The parameter is kept so the params file and `ros2 param list` stay identical.
+  * **There is no `transform_tolerance` parameter** (removed 2026-11-29). It never had an effect:
+    the lookup is a few hash lookups against an in-memory map at the latest available time, with
+    nothing to wait for. A params file that still sets it is not an error; the key is ignored.
 * **Parameters are declared read-only**, so `ros2 param set` is rejected. The C++ reads each
   parameter once and has no `add_on_set_parameters_callback`, so a set there appears to succeed and
   changes nothing. Same effective behaviour, made visible.

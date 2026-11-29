@@ -54,7 +54,6 @@ pub struct Config {
     /// The URDF's link for that IMU (`lidar_top_imu`), whose static `base_frame -> lidar_frame`
     /// closes the body chain back onto the base.
     pub lidar_frame: String,
-    pub transform_tolerance: f64,
     pub publish_period: Duration,
     pub mode_poll_period: Duration,
     pub battery_thresholds: Thresholds,
@@ -95,7 +94,6 @@ pub struct Parameters {
     _base_frame: ReadOnlyParameter<Arc<str>>,
     _body_frame: ReadOnlyParameter<Arc<str>>,
     _lidar_frame: ReadOnlyParameter<Arc<str>>,
-    _transform_tolerance: ReadOnlyParameter<f64>,
     _publish_rate: ReadOnlyParameter<f64>,
     _mode_poll_rate: ReadOnlyParameter<f64>,
     _low_battery_warn_percentage: ReadOnlyParameter<f64>,
@@ -144,11 +142,6 @@ impl Parameters {
             "lidar_top_imu",
             "URDF link of the lidar's IMU that ties body_frame back to base_frame; the launch file \
              prefixes it with <robot_id>/",
-        )?;
-        let transform_tolerance = number(
-            "transform_tolerance",
-            0.1,
-            "TF lookup tolerance, in seconds",
         )?;
         // 10.0 is the C++ code default, and the shipped params file overrides it with 1.0 — so a
         // launched node runs at 1 Hz despite this number and despite every "10 Hz" in the docs.
@@ -225,7 +218,6 @@ impl Parameters {
             base_frame: base_frame.get().to_string(),
             body_frame: body_frame.get().to_string(),
             lidar_frame: lidar_frame.get().to_string(),
-            transform_tolerance: transform_tolerance.get(),
             publish_period: period_from_rate(publish_rate.get()),
             mode_poll_period: period_from_rate(mode_poll_rate.get()),
             battery_thresholds,
@@ -241,13 +233,11 @@ impl Parameters {
 
         log_info!(
             node.logger(),
-            "[Parameters] robot_id: '{}', map: '{}', TF {} -> {} (tolerance {:.2} s), height \
-             through {} / {}",
+            "[Parameters] robot_id: '{}', map: '{}', TF {} -> {}, height through {} / {}",
             config.robot_id,
             config.map,
             config.global_frame,
             config.base_frame,
-            config.transform_tolerance,
             config.body_frame,
             config.lidar_frame,
         );
@@ -281,7 +271,6 @@ impl Parameters {
                 _base_frame: base_frame,
                 _body_frame: body_frame,
                 _lidar_frame: lidar_frame,
-                _transform_tolerance: transform_tolerance,
                 _publish_rate: publish_rate,
                 _mode_poll_rate: mode_poll_rate,
                 _low_battery_warn_percentage: low_battery_warn_percentage,

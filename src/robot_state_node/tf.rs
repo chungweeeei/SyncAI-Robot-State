@@ -21,10 +21,9 @@
 //! * **No cache expiry.** tf2 drops entries older than its 10 s cache window but never drops the
 //!   newest one for a frame, so a frozen publisher leaves a stale transform in place there too.
 //!
-//! That last point has a consequence the C++ version shares and does not state: once
-//! `map -> base_link` has been seen ONCE, `localization_valid` stays true forever, even if the
-//! localizer dies and the pose freezes. `transform_tolerance` does not catch it in either version
-//! — see the note on that parameter in `params/robot_state_params.yaml`.
+//! That last point has a consequence: once `map -> base_link` has been seen ONCE,
+//! `localization_valid` stays true forever, even if the localizer dies and the pose freezes.
+//! Nothing here expires a stale transform.
 
 use std::collections::HashMap;
 use std::fmt;
