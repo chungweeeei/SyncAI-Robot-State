@@ -129,7 +129,7 @@ it — it would buy a lock and nothing else.
   and shadow. Verified to build against it with nothing added to the image.
 - `launch/` and `params/` are installed to share via `[package.metadata.ros] install_to_share` in
   `Cargo.toml`.
-- **Per robot model** (2026-11-24): `params/models/<robot_model>.yaml` (g23, m20) holds the six input
+- **Per robot model**: `params/models/<robot_model>.yaml` (g23, m20) holds the six input
   topics and `lidar_frame`; the launch loads it after `robot_state_params.yaml` (`robot_model` from
   the INI, g23 when absent) and refuses a missing file or key. An empty topic is not subscribed
   (`Subscriptions`, `Option<WorkerSubscription>`). All layers are `/**`; README "Parameters".
@@ -148,7 +148,7 @@ it — it would buy a lock and nothing else.
   English.
 - `syncai_common` is another repo that vcstool pulls into the container workspace (it is not in
   this repo); change message definitions in SyncAI-Robot-Interface.
-- **The state machine is a contract with syncai_backend** (2026-11): `begin_task` decides whether
+- **The state machine is a contract with syncai_backend**: `begin_task` decides whether
   a task run starts, `end_task(FAILED)` latches `ERROR` for every task until an operator's
   `set_robot_state`, and the rollup's order (`ERROR` > `UNINITIALIZED` > `RUNNING` > …) is what
   lets a consumer read "confirmed" off `state`. Keep `begin_task` idempotent per task id and

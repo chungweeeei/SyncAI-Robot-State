@@ -37,12 +37,12 @@ One node that aggregates the robot's scattered status sources into a single
 ```
 
 One publisher, two timers, three services, and syncai_backend as the only consumer and caller —
-which has been out of tree since 2026-09, so the topic and the services are a cross-repository
+which is out of tree, so the topic and the services are a cross-repository
 contract: widening a field is free, changing or removing one is not.
 
 Most of the message is a straight copy: a yaw extraction, the height through the lidar, a unit
 conversion, the TF-presence flag, one latched threshold (low battery → `WARNING`) and the
-battery's charge status (→ `CHARGING`). **`state` is the exception since 2026-11**: it rolls up a
+battery's charge status (→ `CHARGING`). **`state` is the exception**: it rolls up a
 state machine this node owns — whether an operator has confirmed the position, whether a task is
 running, whether a failure is latched — and through `begin_task` that is a decision the backend
 obeys. It is the one thing here that is not a report. Still no threshold commands the robot to do
@@ -60,17 +60,17 @@ name (`<robot_id>/base_link`) instead.
 | Subscribe | `odom_topic`: `odom` | `nav_msgs/Odometry` | SensorData |
 | Subscribe | `battery_state_topic`: `battery_state` | `sensor_msgs/BatteryState` | SensorData |
 | Subscribe | `wifi_status_topic`: `wifi_status` | `syncai_common/WifiStatus` | BEST_EFFORT, VOLATILE, KeepLast(1) |
-| Subscribe | `motor_states_topic`: `motor_states_low_rate` | `syncai_common/MotorStates` | SensorData. driver_manager's 20 Hz copy of `motor_states` (~200 Hz), since 2026-11: only the latest sample is used |
+| Subscribe | `motor_states_topic`: `motor_states_low_rate` | `syncai_common/MotorStates` | SensorData. driver_manager's 20 Hz copy of `motor_states` (~200 Hz): only the latest sample is used |
 | Subscribe | `mode_topic`: `mode` | `std_msgs/Int32MultiArray` | RELIABLE, VOLATILE, KeepLast(10) |
 | Subscribe | `safety_locked_topic`: `safety_locked` | `std_msgs/Bool` | RELIABLE, TRANSIENT_LOCAL, KeepLast(1) |
-| Subscribe | `localization_status` | `syncai_common/LocalizationStatus` | RELIABLE, TRANSIENT_LOCAL, KeepLast(1). The localizer's facts, published on a change only (2026-11) |
+| Subscribe | `localization_status` | `syncai_common/LocalizationStatus` | RELIABLE, TRANSIENT_LOCAL, KeepLast(1). The localizer's facts, published on a change only |
 | Subscribe | `/tf`, `/tf_static` | `tf2_msgs/TFMessage` | KeepLast(100), reliable; `/tf_static` also TRANSIENT_LOCAL |
 | Service | `set_robot_state` | `syncai_common/SetRobotState` | The operator's switch: confirm / withdraw the position, release an error |
 | Service | `begin_task` | `syncai_common/BeginTask` | May this task start? An acceptance is the transition to `RUNNING` |
 | Service | `end_task` | `syncai_common/EndTask` | How an accepted task ended; `FAILED` latches `ERROR` |
 | Service client | `get_mode` | `syncai_common/GetMode` | polled at `mode_poll_rate`, at most one request in flight |
 
-**Six topic names are parameters** (2026-11-24), set per robot model in
+**Six topic names are parameters**, set per robot model in
 `params/models/<robot_model>.yaml` (see "Parameters"); the names above are the G23's, and the code
 defaults. An empty name is **not subscribed**, logged once at startup
 (`[Subscriptions] mode: no topic set for this robot model, not subscribed`), and the RobotState
@@ -116,12 +116,12 @@ RELIABLE subscriber, so subscribing with the default rclcpp/rclpy QoS receives n
 | `low_battery_warn_percentage` | `20.0` % | — (params file only) |
 | `low_battery_clear_percentage` | `25.0` % | — (params file only) |
 
-**Per robot model** (2026-11-24, the layout `syncai_driver_manager` has): the launch reads
+**Per robot model** (the layout `syncai_driver_manager` has): the launch reads
 `[system] robot_model` from the INI (`g23` when absent) and loads `params/models/<robot_model>.yaml`
 after `robot_state_params.yaml`, all three layers under `/**`, so a later one wins key by key. A
 model's file sets the six topics and `lidar_frame` (unprefixed; the launch adds `<robot_id>/`), and
 the launch **refuses** a model with no file or one that leaves one of them out: the code defaults
-are the G23's. `g23.yaml` holds the names hard-coded until then. `m20.yaml` (DEEP Robotics Lynx M20)
+are the G23's. `g23.yaml` holds those names. `m20.yaml` (DEEP Robotics Lynx M20)
 keeps the names that have a publisher there (`battery_state` is `syncai_driver_manager`'s
 re-publication of the vendor's `/BATTERY_DATA`), leaves `motor_states_topic` and `mode_topic` empty
 (the vendor's joint data and gait state are drdds types this node does not read, the latter only
@@ -136,14 +136,16 @@ startup and both fall back to 20/25.
 
 ### The state machine
 
-Until 2026-11 `state` was derived from the TF tree and the battery, and `UNINITIALIZED` meant only
-"`map → base_link` has never been seen". The localizer broadcasts that transform from Point-LIO's
-first odometry on — the identity before anything has converged, the previous map's correction
-after a map switch — so the state read `IDLE` a few seconds after boot and stayed `IDLE` through a
-switch, and a task (a scheduled one above all, which nobody is watching) drove off from a pose no
-one had looked at. `RUNNING` and `ERROR` were declared and never emitted.
+**Why there is one.** `map → base_link` existing says nothing about where the robot is: the
+localizer broadcasts that transform from Point-LIO's first odometry on — the identity before
+anything has converged, the previous map's correction after a map switch. A `state` derived from
+it read `IDLE` a few seconds after boot and through a map switch, and a task (a scheduled one
+above all, which nobody is watching) drove off from a pose no one had looked at.
 
-Now this node owns the machine (`lifecycle.rs`) and is the one judge of whether a task may start:
+**Why it is here**, not in the localizer: most of it is not about localization. A task never
+touches the localizer, and `RUNNING` / `ERROR` would have nothing to do there. The localizer
+reports facts (`localization_status`) and this node (`lifecycle.rs`) decides — it is the one judge
+of whether a task may start:
 
 ```
 start ──► UNINITIALIZED ──set_robot_state(IDLE), needs converged──► IDLE
@@ -483,7 +485,7 @@ vcs import --force < src/syncai_robot_state/interface.repos   # discard local ch
   `syncai_driver_manager` dies the latch freezes on its last verdict: died at 15% → `WARNING`
   forever (errs safe), died at 80% → `IDLE` forever (misleading).
 * **`WARNING` carries no reason.** A second `WARNING` condition will need a reason field or bitmask.
-  (`ERROR` and `UNINITIALIZED` do have one since 2026-11: `state_message`.)
+  (`ERROR` and `UNINITIALIZED` do have one: `state_message`.)
 * **`localization_status` has no liveness either.** It is latched and published on a change only,
   so a localizer that died after reporting `converged: true` leaves the position confirmable, and
   a confirmed robot confirmed. Going lost does not withdraw a confirmation: the localizer's health
