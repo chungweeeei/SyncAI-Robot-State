@@ -1,19 +1,14 @@
 //! `RobotState.network_status.wifi_info`, which is a JSON **string** rather than a typed
 //! sub-message.
 //!
-//! The C++ node builds it with nlohmann/json; serde_json produces the same bytes. Two properties
-//! of that output are load bearing, because the backend parses this field:
+//! The backend parses this field, so two properties of the bytes are load bearing:
 //!
-//! * **Keys come out alphabetically.** nlohmann's `json` object is a `std::map`, so the
-//!   initializer-list order in the C++ source is not the output order. serde_json's default `Map`
-//!   is a `BTreeMap`, which orders the same way.
-//! * **No sample dumps to the literal string `"null"`**, not `""` and not `{}`. An empty
-//!   nlohmann json is a null, and the backend parses defensively against exactly that value.
+//! * **Keys come out alphabetically**: serde_json's default `Map` is a `BTreeMap`.
+//! * **No sample is the literal string `"null"`**, not `""` and not `{}`.
 
 use serde_json::json;
 
-/// The `syncai_common/WifiStatus` fields this node forwards, decoded at the subscription boundary
-/// so everything below is plain Rust.
+/// The `syncai_common/WifiStatus` fields this node forwards.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct WifiInfo {
     pub ssid: String,

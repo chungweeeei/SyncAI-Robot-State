@@ -1,10 +1,5 @@
-//! The worker payload and the build-and-publish tick.
-//!
-//! Everything here runs on the node's single [`Worker`], so the five sample caches, the TF buffer,
-//! the health latches and the state machine need no locking at all — the worker is rclrs's equivalent of an rclcpp
-//! `MutuallyExclusive` callback group and guarantees its callbacks never overlap. That replaces
-//! the C++ version's `mutex_`; see the threading note in `mod.rs` for why one worker is enough
-//! here when the C++ needed two callback groups.
+//! The worker payload, the sample intake and the build-and-publish tick. All of it runs on the
+//! node's single [`Worker`] and takes no lock (`mod.rs`, "Threading").
 
 use rclrs::*;
 use ros_env::syncai_common::msg::{
@@ -21,18 +16,11 @@ use super::parameters::Config;
 use super::tf::{InvalidTransform, LookupError, ReportedPose, TfBuffer, Transform};
 use super::wifi::{self, WifiInfo};
 
-// The C++ throttles these at 2 s (TF) and 5 s (everything else); matched so the log reads the same
 const TF_LOG_THROTTLE: Duration = Duration::from_secs(2);
 const SAMPLE_LOG_THROTTLE: Duration = Duration::from_secs(5);
 
 /// Everything the node holds: the latest sample of each input, the TF tree, the two battery
 /// latches, the state machine, and the handles needed to publish.
-///
-/// Until 2026-11 the node held no state beyond the latest samples and the battery latches, and
-/// only ever reported. It now also owns [`Lifecycle`] — the operator's confirmation of the position, the
-/// running task, a latched failure — and answers whether a task may start. That is the one place
-/// it decides anything; `low_level_mode` is still carried through untouched, two integers and a
-/// bool, no verdict, no freshness field.
 pub struct RobotStateData {
     config: Config,
     publisher: Publisher<RobotState>,
@@ -43,35 +31,26 @@ pub struct RobotStateData {
     tf: TfBuffer,
     low_battery: LowBatteryLatch,
     /// The robot's state machine. Advanced by `localization_status` and by the three services;
-    /// read by the rollup in [`Self::build_state`]. `lifecycle.rs` has what it is and why it
-    /// lives in this node.
+    /// read by the rollup in [`Self::build_state`].
     pub(super) lifecycle: Lifecycle,
 
-    /// Forward speed from `odom`. The whole Odometry message is not kept: only `linear.x` is ever
-    /// read, so there is nothing else to hold alive.
+    /// Forward speed from `odom`: its `linear.x`, the only field read.
     odom_velocity: Option<f64>,
     /// Already scaled to the 0-100 this message reports; `sensor_msgs/BatteryState` is 0-1.
     battery_percentage: Option<f64>,
     /// Engaged by a CHARGING `battery_state`, released by a DISCHARGING one ([`ChargingLatch`]
-    /// has why). Clear until a sample arrives: with no battery report the robot is not known to
-    /// be charging.
+    /// has why). Clear until a sample arrives.
     charging: ChargingLatch,
     wifi: Option<WifiInfo>,
-    /// Kept whole, not picked apart: `motor_status` IS a MotorStates, so the array and the instant
-    /// it describes cannot be copied independently or get out of step.
+    /// Kept whole: `motor_status` IS a MotorStates, so the array and its timestamp stay in step.
     motor_states: Option<MotorStates>,
-    /// Decoded in the callback rather than cached as a message, because the payload is two ints
-    /// and validating on the way in means a short `data[]` never lands here.
-    ///
     /// Fed by TWO topics: `policy_state` / `motion_state` from `mode`, `safety_state` from
     /// `safety_locked`. Each intake writes only its own fields, so neither topic can reset what the
     /// other reported.
     ///
-    /// This carries NO indication of whether anything has ever been heard: 0 / 0 is both the
-    /// initial value and a genuine "PPO / Stand". A receipt timestamp used to make the difference
-    /// visible and was removed on request. If it comes back, the invariant that mattered was that
-    /// a REJECTED sample must not refresh it, or a stream of malformed messages makes a frozen
-    /// reading look live.
+    /// It carries NO freshness information: 0 / 0 / false is both the value before the first
+    /// sample and a genuine "PPO / Stand, lock released", and nothing here judges which. If a
+    /// receipt time is ever added, a REJECTED sample must not refresh it.
     low_level_mode: RobotLowLevelMode,
 }
 
@@ -107,15 +86,11 @@ impl RobotStateData {
         self.odom_velocity = Some(forward_velocity);
     }
 
-    /// `percentage` is `sensor_msgs/BatteryState.percentage`, i.e. 0-1. It is scaled here, once,
-    /// so nothing below has to remember which convention it is looking at.
+    /// `percentage` is `sensor_msgs/BatteryState.percentage`, 0-1, scaled here once to the 0-100
+    /// everything below uses. syncai_driver_manager divides the BMS's 0-100 by 100 to build the
+    /// message: change one side without the other and the reading is off by 100x.
     ///
-    /// The scaling round-trips: syncai_driver_manager divides the BMS's 0-100 SoC by 100 to build
-    /// the message, and this multiplies it back. Changing one side without the other gives a
-    /// reading off by 100x.
-    ///
-    /// `charge` is its `power_supply_status`, which advances the [`ChargingLatch`]. Logged on a
-    /// change of the latch only.
+    /// `charge` is its `power_supply_status`, which advances the [`ChargingLatch`].
     pub fn accept_battery(&mut self, percentage: f32, charge: ChargeReading) {
         let percentage = f64::from(percentage) * 100.0;
         self.battery_percentage = Some(percentage);
@@ -141,22 +116,11 @@ impl RobotStateData {
     }
 
     /// `data[0]` = policy state, `data[1]` = motion state. Anything shorter is REJECTED, not
-    /// padded.
+    /// padded: 0 is a legitimate value on both indices (PPO / Stand), so a padded element would
+    /// let a malformed packet claim the robot is standing. The previous reading stays in place.
     ///
-    /// Padding would be worse than dropping: 0 is a legitimate value on both indices (PPO /
-    /// Stand), so a padded element is indistinguishable from a real reading and would let a
-    /// malformed packet claim the robot is standing. There is no in-band way for a consumer to
-    /// tell the difference.
-    ///
-    /// The real publisher cannot produce a short array — syncai_driver_manager demands two tokens
-    /// and publishes nothing otherwise — so this guard is for a malformed or third-party publisher
-    /// on the same topic. A rejected sample leaves the previous reading in place, and nothing
-    /// downstream can tell that happened: `low_level_mode` carries no freshness field, so a
-    /// malformed publisher talking over the real one is visible only in this warning.
-    ///
-    /// More than two elements is NOT an error: the MODE_STATE telemetry section runs until the
-    /// next keyword, so a controller that starts reporting a third value widens this array
-    /// additively. Read the two we understand, ignore the rest, warn about nothing.
+    /// More than two elements is NOT an error: a controller that starts reporting a third value
+    /// widens the array additively.
     pub fn accept_low_level_mode(&mut self, data: &[i32]) {
         let [policy_state, motion_state, ..] = data else {
             log_warn!(
@@ -174,12 +138,8 @@ impl RobotStateData {
         self.low_level_mode.motion_state = *motion_state;
     }
 
-    /// syncai_driver_manager's software safety lock, true = engaged. Ours, not the gait
-    /// controller's — see RobotLowLevelMode.msg for why it rides in `low_level_mode` anyway.
-    ///
-    /// Logged on a change only: the source is latched and publishes only on a change, so every
-    /// sample after the first is already one — but a late join or a driver restart re-delivers the
-    /// current value, and that is not worth a line.
+    /// syncai_driver_manager's software safety lock, true = engaged. Logged on a change only: a
+    /// late join or a driver restart re-delivers the current value.
     pub fn accept_safety_locked(&mut self, engaged: bool) {
         if engaged != self.low_level_mode.safety_state {
             log_info!(
@@ -206,16 +166,9 @@ impl RobotStateData {
 
     // --- the state machine -------------------------------------------------------------------
 
-    /// The localizer's latched facts: which map, whether its last guess converged, and the epoch
-    /// that names its estimate.
-    ///
-    /// Nothing is decided here beyond storing it — a confirmation is withdrawn by comparison
-    /// with the epoch it was given at, inside [`Lifecycle`]. What this adds is the log: the line
-    /// that says WHY a confirmed robot is UNINITIALIZED again is the one an operator's "it was
-    /// fine a minute ago" gets answered from.
-    ///
-    /// An identical sample is a replay (the topic is latched and re-delivered to a late joiner,
-    /// and on every rematch after the localizer restarts) and is not worth a line.
+    /// The localizer's latched facts. [`Lifecycle`] decides what they withdraw; this adds the
+    /// log line that says WHY a confirmed robot is UNINITIALIZED again. An identical sample is a
+    /// replay of the latched topic and is not logged.
     pub fn accept_localization_status(&mut self, sample: Localization) {
         if self.lifecycle.localization() == Some(&sample) {
             return;
@@ -275,22 +228,16 @@ impl RobotStateData {
 
     // --- the tick ------------------------------------------------------------------------------
 
-    /// Latches first, then the build that reads them, so both describe the same tick. This is the
-    /// only place the battery latch advances.
-    ///
-    /// Keeping the two apart gives any future dwell counter or rate-limited transition exactly one
-    /// place it can live, ticking once per publish period rather than once per `build_state` call
-    /// — which is also why the state machine's own transitions call [`Self::publish`] and not
-    /// this.
+    /// The low-battery latch first, then the build that reads it. This is the only place that
+    /// latch advances, once per publish period: the state machine's own transitions call
+    /// [`Self::publish`], not this.
     pub fn on_timer(&mut self) {
         self.update_low_battery();
         self.publish();
     }
 
     /// Build and send one `robot_state`. Called by the tick, and at once after every transition
-    /// of the state machine: at the shipped 1 Hz a caller that confirmed the position, or a
-    /// console that has just been told a task was refused, would otherwise read the old state
-    /// for up to a second.
+    /// of the state machine, so a caller's next read shows what it just did.
     pub(super) fn publish(&self) {
         let msg = self.build_state();
         if let Err(e) = self.publisher.publish(msg) {
@@ -353,11 +300,8 @@ impl RobotStateData {
             ..Default::default()
         };
 
-        // A failed lookup used to abort the whole tick, which meant that before the localizer had
-        // been relocalized nothing was published at all — no battery, no wifi, no joint
-        // temperatures, precisely when an operator is trying to work out why the robot will not
-        // localize. The message now goes out regardless, carrying an explicit "the pose is not
-        // usable" marker instead.
+        // A failed lookup must not skip the message: battery, wifi and joint temperatures are
+        // what an operator reads while working out why the robot will not localize.
         match self.robot_pose() {
             Ok(ReportedPose {
                 pose,
@@ -397,10 +341,8 @@ impl RobotStateData {
             }
         }
 
-        // The rollup of the state machine and the battery, most-severe-first
-        // (health::derive_status has the precedence and why). `localization_valid` above is one
-        // of its inputs and no longer its meaning: UNINITIALIZED is "no operator has confirmed
-        // the position", which outlasts the TF by however long it takes someone to look.
+        // The rollup (health::derive_status has the precedence). `localization_valid` is one of
+        // its inputs, not its meaning: UNINITIALIZED is "no operator has confirmed the position".
         msg.state = status_code(self.rollup(msg.localization_valid));
         msg.localization_converged = self.lifecycle.is_converged();
         msg.state_message = self.lifecycle.message(msg.localization_valid);
@@ -411,29 +353,14 @@ impl RobotStateData {
         msg.battery_status.battery_percentage = self.battery_percentage.unwrap_or(0.0);
         msg.network_status.wifi_info = wifi::wifi_info_json(self.wifi.as_ref());
 
-        // Operator-facing detail; must not be forwarded into the REST payload — see RobotState.msg.
-        // Left at an empty `states` and a 0 `timestamp` while syncai_driver_manager is down, which
-        // is itself the useful signal.
-        //
-        // The one thing that is NOT verbatim is the unit: MotorStates.timestamp is nanoseconds on
-        // the topic, and RobotState reports seconds everywhere else, so it is scaled here. Integer
-        // division, deliberately — the field is a u64 and this message's other timestamp is whole
-        // seconds too, so truncating is consistent rather than lossy in a new way. The sub-second
-        // joint channel is the backend telemetry WebSocket, which reads the topic directly and
-        // still gets nanoseconds.
+        // Verbatim but for the unit: MotorStates.timestamp is nanoseconds on the topic and whole
+        // seconds here, like this message's own timestamp. Empty while nothing publishes it.
         if let Some(motor_states) = &self.motor_states {
             msg.motor_status = motor_states.clone();
             msg.motor_status.timestamp = motor_states.timestamp / 1_000_000_000;
         }
 
-        // Straight through, no branch: this defaults to 0 / 0 / false, which is what a consumer
-        // sees before the first sample — and is indistinguishable from a genuine "PPO / Stand,
-        // lock released", because the field carries no freshness information.
-        //
-        // Nothing here judges freshness, and nothing here touches msg.state: RobotStatus has no
-        // STALE value, UNINITIALIZED belongs to localization, and WARNING carries no reason field,
-        // so a third cause folded into it would be unreadable. Same split as localization_valid vs
-        // state, where the precise field answers the precise question and state stays the rollup.
+        // Straight through: it is not judged, and it does not touch msg.state.
         msg.low_level_mode = self.low_level_mode.clone();
 
         msg

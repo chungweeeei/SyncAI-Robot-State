@@ -19,21 +19,14 @@ use services::Services;
 use state::RobotStateData;
 use subscribers::Subscriptions;
 
-/// Aggregates the robot's scattered status sources into one `syncai_common/RobotState`, published
-/// on the relative topic `robot_state` (so it lands on `<robot_id>/robot_state`) — and, since
-/// 2026-11, owns the robot's state machine and answers whether a task may start.
+/// Aggregates the robot's status sources into one `syncai_common/RobotState` on the relative
+/// topic `robot_state`, and owns the robot's state machine ([`lifecycle::Lifecycle`]): through
+/// `begin_task` it answers whether a task may start. Refusing a task is the one thing it decides;
+/// nothing here commands the robot.
 ///
-/// One publisher, two timers, three services, and syncai_backend as the only consumer and caller
-/// — which is out of tree since 2026-09, so the topic and the services are a cross-repository
-/// contract: widening a field is free, changing or removing one is not.
-///
-/// Most of the message is still a straight copy: a yaw extraction, the height through the lidar,
-/// a unit conversion, the TF-presence flag and two battery latches. The exception is `state`,
-/// which until 2026-11 was derived from those and now rolls up [`lifecycle::Lifecycle`]: the
-/// operator's confirmation of the position, the running task, and a latched failure. Through
-/// `begin_task` that is a decision other software obeys — the first thing this node does that is
-/// not a report. No threshold here commands the robot to do anything, still; refusing a task is
-/// the whole of it.
+/// syncai_backend is the only consumer and caller, and is out of tree: the topic and the three
+/// services are a cross-repository contract. Widening a field is free, changing or removing one
+/// is not.
 ///
 /// # Threading
 ///
@@ -62,14 +55,8 @@ impl RobotStateNode {
     pub fn new(node: Node) -> Result<Self, Box<dyn Error>> {
         let (parameters, config, wiring) = Parameters::declare(&node)?;
 
-        // Relative name, so it lands on <robot_id>/robot_state and stays inside this robot's
-        // namespace like every other topic in the stack.
-        //
-        // Single publisher with latest-value semantics, so depth 1 is enough. BEST_EFFORT matches
-        // odom / battery_state / wifi_status and the nature of a periodic snapshot — but note the
-        // consequence for anyone writing a new subscriber: a best-effort publisher cannot satisfy
-        // a RELIABLE subscriber, so subscribing with the rclcpp/rclpy default QoS receives
-        // NOTHING.
+        // BEST_EFFORT, depth 1: a periodic snapshot. A best-effort publisher cannot satisfy a
+        // RELIABLE subscriber, so one made with the rclcpp / rclpy default QoS receives NOTHING.
         let publisher: Publisher<RobotState> =
             node.create_publisher("robot_state".keep_last(1).best_effort().volatile())?;
 

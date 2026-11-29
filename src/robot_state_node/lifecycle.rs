@@ -5,19 +5,9 @@
 //! back and publish; [`super::health::derive_status`] rolls the facts held here up with the
 //! battery into the one `state` the message carries.
 //!
-//! # Why this node holds it
-//!
-//! Until 2026-11 `state` was derived from the TF tree and the battery, and UNINITIALIZED meant
-//! only "`map -> base_link` has never been seen". The localizer broadcasts that transform from
-//! Point-LIO's first odometry on — the identity before anything has converged, the previous map's
-//! correction after a map switch — so the state read IDLE a few seconds after boot and stayed
-//! IDLE through a switch, and a task (a scheduled one above all, which no operator is watching)
-//! drove off from a pose nobody had looked at.
-//!
-//! The machine is here rather than in the localizer because most of it is not about
-//! localization: a task never touches the localizer, and RUNNING / ERROR would have nothing to
-//! do there. The localizer reports facts (`localization_status`: which map, has the last guess
-//! converged, an epoch naming the estimate) and this node decides.
+//! The localizer reports facts (`localization_status`: which map, has the last guess converged,
+//! an epoch naming the estimate) and this node decides; the README's "The state machine" has why
+//! it lives here and what each rule is for.
 //!
 //! ```text
 //!   start ──► UNINITIALIZED ──set_state(Idle), needs converged──► IDLE
@@ -26,12 +16,8 @@
 //!   IDLE ──another pose_epoch / set_state(Uninitialized)──► UNINITIALIZED
 //! ```
 //!
-//! # In memory only
-//!
-//! Nothing here is written to disk, so a restart of this node is UNINITIALIZED with no error and
-//! no task. That is the wanted behaviour for the restarts that happen — a boot, a mode switch,
-//! `restart_mode` all bring the localizer up afresh beside it — and the safe one for a crash: it
-//! can forget a confirmation, never invent one.
+//! In memory only: a restart of this node is UNINITIALIZED with no error and no task. It can
+//! forget a confirmation, never invent one.
 
 /// The localizer's latest `localization_status`, as much of it as the machine reads.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -46,12 +32,9 @@ pub struct Localization {
     pub epoch: u64,
 }
 
-/// What latched ERROR: a task that ended FAILED, the one cause there is.
-///
-/// A fault reported by syncai_driver_manager is to be the second (it has no such signal yet).
-/// When it comes, give this a source — [`Lifecycle::message`] must not report a driver fault to
-/// the operator as a failed task — and a `raise` beside [`Lifecycle::end_task`]; the latch, the
-/// refusals and the release do not change.
+/// What latched ERROR: a task that ended FAILED, the one cause there is. When a second comes (a
+/// fault from syncai_driver_manager), give this a source: [`Lifecycle::message`] must not report
+/// a driver fault to the operator as a failed task.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Fault {
     /// The task's id, for the log. Not shown to the operator.
@@ -85,9 +68,8 @@ pub enum NotConverged {
 #[derive(Clone, Debug, PartialEq, Eq, Default)]
 pub struct Released {
     pub fault: Option<Fault>,
-    /// A task still counted as running: its `end_task` never came (a workflow terminated from
-    /// outside), or the operator switched under a live one — which the backend refuses, and this
-    /// node cannot tell apart.
+    /// A task still counted as running: its `end_task` never came, or the operator switched
+    /// under a live one.
     pub task: Option<String>,
 }
 
@@ -128,12 +110,9 @@ pub enum Ended {
 
 #[derive(Debug, Default)]
 pub struct Lifecycle {
-    /// The `pose_epoch` an operator confirmed the position at, NOT a flag.
-    ///
-    /// Stored as the epoch so that the confirmation is withdrawn by comparison rather than by an
-    /// event: a map switch, a new initial pose, an auto-localize and a restarted localizer all
-    /// change the epoch, and none of them has to be noticed here. A flag cleared by a callback
-    /// would be one missed or reordered sample away from surviving the thing it should not.
+    /// The `pose_epoch` an operator confirmed the position at, NOT a flag: the confirmation is
+    /// withdrawn by comparison, not by an event. A flag cleared by a callback would be one missed
+    /// or reordered sample away from surviving a map switch.
     confirmed_epoch: Option<u64>,
     fault: Option<Fault>,
     task: Option<String>,
@@ -141,9 +120,8 @@ pub struct Lifecycle {
 }
 
 impl Lifecycle {
-    /// Take a `localization_status` sample. Returns true when this sample withdrew a
-    /// confirmation, for the caller to log — nothing else needs doing, [`Self::is_confirmed`]
-    /// already answers no.
+    /// Take a `localization_status` sample. Returns true when it withdrew a confirmation, for
+    /// the caller to log.
     pub fn accept_localization(&mut self, sample: Localization) -> bool {
         let was_confirmed = self.is_confirmed();
         self.localization = Some(sample);
@@ -163,15 +141,10 @@ impl Lifecycle {
     }
 
     /// The one definition of "initialized", shared by the rollup, by [`Self::begin_task`]'s gate
-    /// and by [`Self::message`], so that the published state, the answer a task gets and the
-    /// sentence beside them cannot disagree.
+    /// and by [`Self::message`], so that the three cannot disagree.
     ///
-    /// `pose_available` is the TF lookup's answer and the old meaning of UNINITIALIZED, kept as a
-    /// second condition: with no `map -> base_link` the pose in the message is a zero
-    /// placeholder, and a state that claimed otherwise would be lying about the very field beside
-    /// it. In practice it cannot hold a confirmed robot back — a converged guess needs the
-    /// odometry the transform comes with — which is why it can be a condition here without being
-    /// a reason given to the operator.
+    /// `pose_available` is the TF lookup's answer: with no `map -> base_link` the pose in the
+    /// message is a zero placeholder, and the state must not claim otherwise.
     pub fn is_initialized(&self, pose_available: bool) -> bool {
         self.is_confirmed() && pose_available
     }
@@ -200,14 +173,11 @@ impl Lifecycle {
 
     /// The operator's switch. The only way into "confirmed" and the only way out of ERROR.
     ///
-    /// Either target releases a latched fault and drops a task still counted as running. The
-    /// second is on purpose and is why nothing here refuses while a task runs: a workflow
-    /// terminated from outside never sends its `end_task`, and without this the robot would
-    /// answer BUSY for good. Refusing the switch under a live task is the backend's job — it has
-    /// the job list, this node has only what it was told.
+    /// Either target releases a latched fault and drops a task still counted as running — on
+    /// purpose: a workflow terminated from outside never sends its `end_task`, and the robot
+    /// would answer BUSY for good. Refusing the switch under a live task is the backend's job.
     ///
-    /// A refusal changes nothing: asking for IDLE on an unconverged robot does not release an
-    /// error on the way to being refused.
+    /// A refusal changes nothing, a latched error included.
     pub fn set_state(&mut self, target: Target) -> Result<Released, NotConverged> {
         match target {
             Target::Idle => self.confirmed_epoch = Some(self.converged()?),
@@ -221,16 +191,12 @@ impl Lifecycle {
 
     /// May this task start? An acceptance is also the transition: the task is running on return.
     ///
-    /// `pose_available` is the TF lookup's answer; the gate is [`Self::is_initialized`], the same
-    /// answer the rollup publishes.
-    ///
     /// The retry is recognised before anything else is judged: a caller whose first answer was
-    /// lost must get the same one, or it reads BUSY against itself and — having been told no —
-    /// never sends the `end_task` that would let the robot go.
+    /// lost must get the same one, or it reads BUSY against itself and never sends the `end_task`
+    /// that would let the robot go.
     ///
-    /// Of the refusals, the latched error comes first because it is the one that holds for every
-    /// task, then the unconfirmed position (it stays until someone acts), then BUSY (it passes by
-    /// itself): the reason given is the one the operator most needs.
+    /// The refusals are judged in the order the operator needs them: the latched error (it holds
+    /// for every task), the unconfirmed position (it stays until someone acts), then BUSY.
     pub fn begin_task(
         &mut self,
         task_id: &str,
@@ -255,15 +221,11 @@ impl Lifecycle {
         Ok(Begun::Started)
     }
 
-    /// Close a task `begin_task` accepted. Matched by id, a no-op otherwise.
+    /// Close a task `begin_task` accepted. Matched by id, a no-op otherwise: a repeated report
+    /// is harmless, and a FAILED report for a task this node forgot (it restarted mid-task)
+    /// latches nothing.
     ///
-    /// The match is what makes a repeated report harmless, and it is why a FAILED report for a
-    /// task this node does not know latches nothing: after a restart mid-task the robot is
-    /// UNINITIALIZED with no task, and the run it forgot must not turn that into an ERROR nobody
-    /// can explain from this node's log.
-    ///
-    /// Completed and Canceled change nothing but the task: a robot that was unconfirmed while it
-    /// stood up is unconfirmed afterwards. "Back to IDLE" is the rollup's doing, not a write.
+    /// Completed and Canceled change nothing but the task: "back to IDLE" is the rollup's doing.
     pub fn end_task(&mut self, task_id: &str, outcome: Outcome, reason: &str) -> Ended {
         if self.task.as_deref() != Some(task_id) {
             return Ended::NotRunning;
@@ -284,8 +246,7 @@ impl Lifecycle {
     /// One sentence for the operator saying why the robot is ERROR or UNINITIALIZED, or that a
     /// task runs; empty when the state's own name says it all.
     ///
-    /// Shown verbatim by the console, so it names no node, topic, service or id. `pose_available`
-    /// is the TF lookup's answer, as for [`Self::is_initialized`].
+    /// Shown verbatim by the console, so it names no node, topic, service or id.
     pub fn message(&self, pose_available: bool) -> String {
         if let Some(fault) = &self.fault {
             return if fault.reason.is_empty() {

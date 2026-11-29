@@ -1,16 +1,10 @@
-//! The three services of the robot's state machine, on the node's single worker.
+//! The three services of the robot's state machine and their handlers, on the node's single
+//! worker — so a `begin_task` cannot interleave with a `localization_status` sample or with
+//! another `begin_task`, and "confirmed, and nothing else running" is judged and applied in one
+//! step.
 //!
-//! Names are relative, so they land on `<robot_id>/set_robot_state`, `<robot_id>/begin_task` and
-//! `<robot_id>/end_task`. syncai_backend is the caller of all three and is out of tree, so each
-//! name and each .srv is a cross-repository contract: `begin_task` / `end_task` bracket every
-//! task run (a refusal fails the run before its first step), and `set_robot_state` is what the
-//! console's Confirm control reaches.
-//!
-//! They share the worker the subscriptions and the publish timer run on, and that is the whole
-//! concurrency story: a `begin_task` cannot interleave with a `localization_status` sample or
-//! with another `begin_task`, so "is the position confirmed, and is nothing else running" is
-//! judged and applied without a lock. It is also why the answers are immediate — nothing a
-//! handler does blocks, each is a few comparisons and a publish.
+//! syncai_backend calls all three and is out of tree: each name and each .srv is a
+//! cross-repository contract (README, "The state machine").
 
 use rclrs::*;
 use ros_env::syncai_common::msg::RobotStatus;
@@ -138,8 +132,8 @@ impl RobotStateData {
             );
         }
         if let Some(task) = &released.task {
-            // Either a run whose end_task never came, or a switch under a live task that the
-            // backend should have refused. From here the two look the same; say so.
+            // A run whose end_task never came, or a switch under a live task that the backend
+            // should have refused: from here the two look the same.
             log_warn!(
                 &self.logger,
                 "[RobotStateNode] task '{task}' was still counted as running and has been \

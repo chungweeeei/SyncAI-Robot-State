@@ -5,20 +5,13 @@ use std::time::Duration;
 use super::health::{self, Thresholds};
 use super::tf::Frames;
 
-/// The range a rate parameter may turn into.
-///
-/// Both ends are guards the C++ version does not need and does not have: `duration_cast` saturates
-/// where `Duration::from_secs_f64` panics, and an rclcpp wall timer tolerates a zero period.
-/// `1 / f64::MIN_POSITIVE` is ~4.5e307 seconds — finite, so it passes an `is_finite` check, and far
-/// past what a `Duration` can hold; a subnormal rate divides all the way to infinity.
+/// The range a rate parameter may turn into. Both ends are guards: `Duration::from_secs_f64`
+/// panics on a period it cannot hold, and a zero period is a timer that never stops firing.
 const MIN_PERIOD: Duration = Duration::from_millis(1);
 const MAX_PERIOD: Duration = Duration::from_secs(3600);
 
-/// Hz -> timer period, with the C++ version's clamp.
-///
-/// A non-positive rate would make the timer either fail or fire as fast as the executor allows, so
-/// it is clamped to a slow but harmless 1 Hz rather than trusted. NaN and infinity take the same
-/// path, and the resulting period is then held inside [`MIN_PERIOD`]..=[`MAX_PERIOD`].
+/// Hz -> timer period. A non-positive, NaN or infinite rate is read as 1 Hz rather than trusted,
+/// and the period is held inside [`MIN_PERIOD`]..=[`MAX_PERIOD`].
 #[must_use]
 pub fn period_from_rate(rate_hz: f64) -> Duration {
     let safe_rate = if rate_hz > 0.0 && rate_hz.is_finite() {
@@ -27,43 +20,34 @@ pub fn period_from_rate(rate_hz: f64) -> Duration {
         1.0
     };
 
-    // A positive finite rate divides to a positive number or to +inf (for a subnormal), never to
-    // NaN, and `clamp` maps +inf onto MAX_PERIOD. Clamped BEFORE the conversion: from_secs_f64
-    // panics on a value that overflows a Duration, so clamping the Duration afterwards would be
-    // too late.
+    // Clamped BEFORE the conversion: a subnormal rate divides to +inf, and from_secs_f64 panics
+    // on a value that overflows a Duration.
     let seconds = 1.0 / safe_rate;
     Duration::from_secs_f64(seconds.clamp(MIN_PERIOD.as_secs_f64(), MAX_PERIOD.as_secs_f64()))
 }
 
-/// The effective values the node runs on, after validation: what the worker's payload reads on
-/// every tick.
-///
-/// Held as plain owned values rather than read through the parameter handles: they cannot change
-/// (see [`Parameters`]), and the battery thresholds may differ from what was declared when the
-/// supplied pair was rejected.
+/// The effective values the worker's payload reads on every tick. Not read through the parameter
+/// handles: the battery thresholds may differ from what was declared, when the supplied pair was
+/// rejected.
 pub struct Config {
     pub robot_id: String,
-    /// Stamped into `RobotState.map`: the loaded map's bare name, from the INI's `[map] name` by
-    /// way of the launch file (empty when the robot has no map), verbatim into the REST payload.
+    /// The loaded map's bare name, from the INI's `[map] name` by way of the launch file; empty
+    /// when the robot has no map.
     pub map: String,
     pub frames: Frames,
     pub battery_thresholds: Thresholds,
 }
 
-/// What is read once, to wire the node up, and never again: where to subscribe and how often the
-/// two timers fire. Kept out of [`Config`] so the payload does not carry it for the node's life.
+/// What is read once, to wire the node up: where to subscribe and how often the timers fire.
 pub struct Wiring {
     pub topics: Topics,
     pub publish_period: Duration,
     pub mode_poll_period: Duration,
 }
 
-/// The input topics (2026-11-24), per robot model: params/models/<robot_model>.yaml sets them,
-/// since a robot whose drivers are not the G23's publishes its state elsewhere. Relative names
-/// resolve under the node's `<robot_id>` namespace, as the hard-coded ones did. An empty name
-/// skips that subscription (the M20's `mode`: nothing publishes it in a form this node reads),
-/// and the RobotState fields it feeds stay at their defaults, as they do while a publisher is
-/// missing. `/tf` and `/tf_static` are not here: they are global by definition.
+/// The input topics, set per robot model in params/models/<robot_model>.yaml. A relative name
+/// resolves under the node's `<robot_id>` namespace. An empty name is not subscribed, and the
+/// RobotState fields it feeds stay at their defaults.
 pub struct Topics {
     pub odom: String,
     pub battery_state: String,
@@ -73,18 +57,10 @@ pub struct Topics {
     pub safety_locked: String,
 }
 
-/// The node's parameters, all of them load-time only.
+/// The node's parameters, all load-time only and declared `read_only()`: each is read once, in
+/// [`Parameters::declare`], so a `ros2 param set` is rejected rather than silently ignored.
 ///
-/// **Difference from the C++ version:** these are declared `read_only()`. The C++ node reads every
-/// parameter once in `initParameters()` and has no `add_on_set_parameters_callback`, so
-/// `ros2 param set` there appears to succeed and silently changes nothing. Declaring them
-/// read-only makes that same fact visible: the set is rejected instead of ignored. Values still
-/// come from the params file and the launch file's overrides, which are applied at declaration
-/// time, before the parameter is locked.
-///
-/// Only the handles are held, by type and not by name: nothing reads a parameter after
-/// [`Parameters::declare`], but a parameter is undeclared when its handle drops, so they are kept
-/// for the node's lifetime.
+/// Only the handles are held: a parameter is undeclared when its handle drops.
 pub struct Parameters {
     _text: Vec<ReadOnlyParameter<Arc<str>>>,
     _number: Vec<ReadOnlyParameter<f64>>,
@@ -134,8 +110,7 @@ impl Declarer<'_> {
         Ok(value)
     }
 
-    /// An input topic (see [`Topics`]). The defaults are the names hard-coded until 2026-11-24,
-    /// the G23's, so a node run without a model file subscribes as it always did.
+    /// An input topic (see [`Topics`]). The defaults are the G23's names.
     fn topic(&mut self, name: &str, default: &str, from: &str) -> Result<String, DeclarationError> {
         self.text(
             name,
@@ -180,9 +155,7 @@ impl Parameters {
         )?;
         let publish_rate =
             declare.number("publish_rate", 1.0, "robot_state publish rate, in Hz")?;
-        // Deliberately decoupled from publish_rate rather than tied to it: every get_mode call
-        // makes sys_manager spawn `byobu has-session` subprocesses, and the mode only changes over
-        // a tens-of-seconds switch. Raising publish_rate must not drag this up with it.
+        // Not tied to publish_rate: each poll costs sys_manager subprocesses (mode_poll.rs).
         let mode_poll_rate = declare.number("mode_poll_rate", 1.0, "get_mode poll rate, in Hz")?;
         let low_battery_warn_percentage = declare.number(
             "low_battery_warn_percentage",
