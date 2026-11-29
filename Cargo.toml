@@ -12,10 +12,8 @@ rclrs = "0.8"
 # Pinned to 0.2 to match syncai_driver_manager; rclrs uses 0.3 internally and the two crates'
 # message types are NOT interchangeable, so never pass a type from one to an API of the other.
 ros-env = "0.2"
-# RobotState.network_status.wifi_info is a JSON *string*; the C++ node builds it with
-# nlohmann/json. serde_json's default Map is a BTreeMap, so keys come out alphabetically ordered
-# exactly as nlohmann's std::map-backed object does, and it escapes an SSID containing a quote or
-# a backslash correctly — which is the part a hand-rolled writer gets wrong.
+# RobotState.network_status.wifi_info is a JSON *string* whose bytes the backend parses; wifi.rs
+# has what it relies on. Do not enable serde_json's `preserve_order`: the keys must stay sorted.
 serde_json = "1"
 
 # Install launch/ and params/ into share/syncai_robot_state/ so the launch file finds them

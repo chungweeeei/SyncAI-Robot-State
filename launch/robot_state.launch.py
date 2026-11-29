@@ -1,21 +1,13 @@
-# Launch the syncai_robot_state node — publishes syncai_common/RobotState at 1 Hz, with position
-# from TF (map -> <robot_id>/base_link, its height through <robot_id>/pointlio_body and
-# <robot_id>/lidar_top_imu) and forward velocity from the odom topic.
+# Launch the syncai_robot_state node. Three things come from the system INI:
 #
-# robot_id is read from the system config INI at launch time (same convention as
-# sys_manager.launch.py) and is used as the node namespace, as the `robot_id` node parameter, and
-# to rewrite the base_frame / body_frame / lidar_frame parameters, since TF frame names are not
-# namespaced by ROS. The global_frame stays "map".
-#
-# The INI's [system] robot_model (g23 when absent) picks params/models/<robot_model>.yaml, loaded
-# after robot_state_params.yaml: that model's six input topics and its lidar_frame, the URDF link
-# the height chain closes on (2026-11-24, the layout syncai_driver_manager has). A model with no
-# such file, or one that leaves out a key, fails the launch: the code defaults are the G23's, and
-# another robot on them would look healthy with half its state missing.
-#
-# The same INI names the loaded map in [map] name; the launch passes it as the `map` node parameter,
-# so the published RobotState.map is the map this instance loaded, without editing
-# robot_state_params.yaml.
+# - [system] robot_id: the node's namespace, its `robot_id` parameter, and the prefix of the
+#   base_frame / body_frame / lidar_frame parameters (TF frame names are not namespaced by ROS;
+#   global_frame stays "map").
+# - [system] robot_model (g23 when absent): picks params/models/<robot_model>.yaml, loaded after
+#   robot_state_params.yaml. A model with no file, or one that leaves out a key, fails the
+#   launch: the code defaults are the G23's, and another robot on them would look healthy with
+#   half its state missing.
+# - [map] name: the `map` parameter, so RobotState.map is the map this instance loaded.
 
 import configparser
 import os
@@ -29,14 +21,12 @@ from launch.actions import DeclareLaunchArgument, OpaqueFunction
 from launch.substitutions import LaunchConfiguration
 from launch_ros.actions import Node
 
-# Absolute path so the INI resolves no matter what cwd the launch is started from. ~/robot_ws is
-# the workspace inside the robot container, where docker-compose bind-mounts the per-robot instance
-# INI over config/system.ini.
+# Absolute, so the INI resolves whatever cwd the launch is started from. ~/robot_ws is the
+# workspace inside the robot container.
 DEFAULT_SYSTEM_INI = os.path.expanduser("~/robot_ws/config/system.ini")
 FALLBACK_ROBOT_ID = "default_robot"
 
-# Every INI before [system] robot_model existed is a G23's (the workspace's launches read the key
-# the same way).
+# An INI with no [system] robot_model is a G23's.
 DEFAULT_ROBOT_MODEL = "g23"
 
 # What a model's file must set. An empty topic is a deliberate "not subscribed"; a missing key
@@ -153,16 +143,11 @@ def launch_setup(context, *args, **kwargs):
 
     params_file = LaunchConfiguration("params_file")
 
-    # Override the yaml defaults with the INI robot_id. TF frame names are not namespaced by ROS,
-    # so the three robot frames get the robot_id prefix here. Later entries in this list take
-    # precedence over the params file.
     overrides = {
         "robot_id": robot_id,
         "base_frame": f"{robot_id}/base_link",
         "body_frame": f"{robot_id}/pointlio_body",
-        # The model's link that closes the body chain back onto the base, prefixed here like the
-        # other frames (the G23's lidar_top_imu, its lidar's IMU; the M20's imu). Written
-        # into the launch until 2026-11-24.
+        # The model's link that closes the height chain, prefixed like the other frames.
         "lidar_frame": f"{robot_id}/{model['lidar_frame']}",
     }
     # An INI with no map overrides too (with ""), so a stale params-file value is never published
@@ -170,16 +155,13 @@ def launch_setup(context, *args, **kwargs):
     if map_value is not None:
         overrides["map"] = map_value
 
-    # No `name=`: the node is constructed as "syncai_robot_state", and the params file uses a bare
-    # /** key (rclrs does not expand /**/syncai_robot_state-style wildcards), so it matches in any
-    # namespace.
+    # No `name=`: the node names itself "syncai_robot_state".
     robot_state_node = Node(
         package="syncai_robot_state",
         executable="robot_state_node",
         namespace=robot_id,
         output="screen",
-        # All three under /**: one key, so a later entry wins key by key. The model's file sets
-        # none of the overrides' keys but lidar_frame, which the overrides prefix.
+        # All three under /**, so a later entry wins key by key.
         parameters=[
             params_file,
             model_file,

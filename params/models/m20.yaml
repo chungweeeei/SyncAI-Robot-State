@@ -1,7 +1,5 @@
 # The DEEP Robotics Lynx M20's inputs, over params/robot_state_params.yaml: loaded after it by
-# robot_state.launch.py when the system INI's [system] robot_model is m20.
-#
-# Bare /** key, as the shared file: rclrs does not expand /**/syncai_robot_state.
+# robot_state.launch.py when the system INI's [system] robot_model is m20. Bare /** key, as there.
 /**:
   ros__parameters:
     # The G23's relative names, where the M20 has a publisher:
@@ -23,9 +21,7 @@
     motor_states_topic: ""
     mode_topic: ""
 
-    # The URDF link that closes the height chain (map -> pointlio_body, then base_link ->
-    # lidar_frame): Point-LIO's body frame on the M20 is the vendor's body IMU, which
-    # syncai_bringup's M20.urdf has as `imu` -- the link syncai_lio_bridge closes on too. Not
-    # lidar_link, the merged cloud's frame at base_link's origin: through it the height reads
-    # 0.0435 m high. The launch prefixes it with <robot_id>/.
+    # The URDF link that closes the height chain: Point-LIO's body frame on the M20 is the
+    # vendor's body IMU, which syncai_bringup's M20.urdf has as `imu` -- the link syncai_lio_bridge
+    # closes on too. Not lidar_link, through which the height reads 0.0435 m high.
     lidar_frame: "imu"

@@ -16,14 +16,9 @@
   <depend>nav_msgs</depend>
   <depend>sensor_msgs</depend>
   <depend>std_msgs</depend>
-  <!-- rclrs has no tf2_ros binding, so this node does its own `map -> base_link` lookup off the
-       /tf and /tf_static topics (see src/robot_state_node/tf.rs) and needs only the messages.
-
-       Unlike the packages above, tf2_msgs is NOT rebuilt by the ros2_rust underlay (ros2_rust's
-       .repos lists common_interfaces and rcl_interfaces; tf2_msgs lives in ros2/geometry2). It
-       does not need to be: the official ros-humble-tf2-msgs deb already ships generated Rust
-       bindings at share/tf2_msgs/rust, which is what this package links against. If a future base
-       image ever stops shipping them, add geometry2's tf2_msgs to the underlay's .repos. -->
+  <!-- Only the messages: the node does its own TF lookup (src/robot_state_node/tf.rs). Unlike
+       the packages above, tf2_msgs is not rebuilt by the ros2_rust underlay: the
+       ros-humble-tf2-msgs deb ships its Rust bindings (README, "rclrs notes"). -->
   <depend>tf2_msgs</depend>
 
   <exec_depend>launch</exec_depend>
