@@ -94,8 +94,8 @@ justify it — it would buy a lock and nothing else.
 ## rclrs pitfalls (all hit in practice)
 
 - **Params YAML keys do not expand wildcards**: only `/**` or the node's full name match.
-  `/**/syncai_robot_state` is silently ignored and everything falls back to defaults — including a
-  10 Hz publish rate instead of the intended 1 Hz. This package's YAML uses `/**:`.
+  `/**/syncai_robot_state` is silently ignored and everything falls back to the code defaults.
+  This package's YAML uses `/**:`.
 - **Worker = callback group**: callbacks from `node.create_*` all queue on the executor's single
   thread; callbacks from `worker.create_*` run on that worker's own thread. The callback shape is
   `FnMut(&mut Payload, Msg)`.

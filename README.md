@@ -24,7 +24,7 @@ SyncAI-Robot-Workspace with vcstool as `src/syncai_robot_state`.
 ## The node
 
 One node that aggregates the robot's scattered status sources into a single
-`syncai_common/RobotState` at **1 Hz as shipped** (10 Hz code default) on the relative topic
+`syncai_common/RobotState` at **1 Hz** on the relative topic
 `robot_state`, so it lands on `<robot_id>/robot_state`.
 
 ```
@@ -118,7 +118,7 @@ RELIABLE subscriber, so subscribing with the default rclcpp/rclpy QoS receives n
 | `body_frame` | `pointlio_body` | `<robot_id>/pointlio_body` (not in the C++ version) |
 | `lidar_frame` | `lidar_top_imu` | `<robot_id>/` + the model file's value (G23 `lidar_top_imu`, M20 `lidar_link`; not in the C++ version; `lidar_top` until 2026-10) |
 | `odom_topic` … `safety_locked_topic` | the G23's names (table above) | — (the model file) |
-| `publish_rate` | `10.0` Hz | — (params file only; **the shipped file says `1.0`**) |
+| `publish_rate` | `1.0` Hz | — (params file only) |
 | `mode_poll_rate` | `1.0` Hz | — (params file only) |
 | `low_battery_warn_percentage` | `20.0` % | — (params file only) |
 | `low_battery_clear_percentage` | `25.0` % | — (params file only) |
@@ -437,7 +437,7 @@ robot, the same split `protocol.rs` has in syncai_driver_manager.
 * **The params YAML key is `/**`, not `/**/syncai_robot_state`.** rclrs only matches keys that are
   exactly `/**` or the node's full name (`/<robot_id>/syncai_robot_state`) and **does not expand
   wildcards**; `/**/syncai_robot_state` raises no error, it just silently falls back to the code
-  defaults for everything — including a 10 Hz publish rate instead of the intended 1 Hz.
+  defaults for everything.
 * **An abandoned `get_mode` request is not pruned.** rclrs has no `prune_pending_requests`, so when
   a reply is lost mid-flight the in-flight guard still releases after 5 polls and a fresh request
   goes out, but the dead callback stays in the client's request board. While sys_manager is simply

@@ -596,9 +596,9 @@ impl RobotStateData {
     fn build_state(&self) -> RobotState {
         let mut msg = RobotState {
             // Whole SECONDS, because this field is passed verbatim to GET /api/v1/robot/state. It
-            // is a wall clock for the UI, not a sequence number: at the 10 Hz code default ten
-            // consecutive messages carry the same value, so it cannot order samples or measure the
-            // rate. Subscribe motor_states directly for sub-second resolution.
+            // is a wall clock for the UI, not a sequence number: two messages inside one second
+            // carry the same value, so it cannot order samples or measure the rate. Subscribe
+            // motor_states directly for sub-second resolution.
             timestamp: self.timestamp_seconds(),
             robot_id: self.config.robot_id.clone(),
             map: self.config.map.clone(),

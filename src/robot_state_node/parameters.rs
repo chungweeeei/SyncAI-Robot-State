@@ -143,9 +143,7 @@ impl Parameters {
             "URDF link of the lidar's IMU that ties body_frame back to base_frame; the launch file \
              prefixes it with <robot_id>/",
         )?;
-        // 10.0 is the C++ code default, and the shipped params file overrides it with 1.0 — so a
-        // launched node runs at 1 Hz despite this number and despite every "10 Hz" in the docs.
-        let publish_rate = number("publish_rate", 10.0, "robot_state publish rate, in Hz")?;
+        let publish_rate = number("publish_rate", 1.0, "robot_state publish rate, in Hz")?;
         // Deliberately decoupled from publish_rate rather than tied to it: every get_mode call
         // makes sys_manager spawn `byobu has-session` subprocesses, and the mode only changes over
         // a tens-of-seconds switch. Raising publish_rate must not drag this up with it.

@@ -10,8 +10,7 @@ use std::fmt;
 /// The hysteresis band, in percent (0-100).
 ///
 /// A bare comparison would flip `state` between IDLE and WARNING on every publish for a pack
-/// sitting on the threshold — once a second at the shipped 1 Hz, ten times a second at the 10 Hz
-/// code default — and a state that flaps is one nobody can act on.
+/// sitting on the threshold, and a state that flaps is one nobody can act on.
 ///
 /// The fields are private so that `clear > warn` holds for every value that exists: the only ways
 /// to get one are [`Thresholds::new`], which checks, and [`Thresholds::default`], which is known
