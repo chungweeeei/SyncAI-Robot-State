@@ -1,0 +1,27 @@
+# The DEEP Robotics Lynx M20's inputs, over params/robot_state_params.yaml: loaded after it by
+# robot_state.launch.py when the system INI's [system] robot_model is m20. Bare /** key, as there.
+/**:
+  ros__parameters:
+    # The G23's relative names, where the M20 has a publisher:
+    #   odom          syncai_lio_bridge
+    #   battery_state syncai_driver_manager, re-published from the vendor's /BATTERY_DATA
+    #   wifi_status   syncai_sys_manager
+    #   safety_locked syncai_driver_manager
+    odom_topic: "odom"
+    battery_state_topic: "battery_state"
+    wifi_status_topic: "wifi_status"
+    safety_locked_topic: "safety_locked"
+
+    # Not subscribed, each for want of a publisher in a type this node reads. The RobotState
+    # fields they feed stay at their defaults: motor_status empty, low_level_mode's policy and
+    # motion states 0. A source that republishes the vendor's data in these types is a name here.
+    #   motor_states  the vendor's /JOINTS_DATA_10HZ is drdds/msg/JointsData
+    #   mode          the vendor's /MOTION_STATE is drdds/msg/MotionState, which is only in the
+    #                 integrator's drdds, not DEEP Robotics' sdk_deploy this stack builds
+    motor_states_topic: ""
+    mode_topic: ""
+
+    # The URDF link that closes the height chain: Point-LIO's body frame on the M20 is the
+    # vendor's body IMU, which syncai_bringup's M20.urdf has as `imu` -- the link syncai_lio_bridge
+    # closes on too. Not lidar_link, through which the height reads 0.0435 m high.
+    lidar_frame: "imu"

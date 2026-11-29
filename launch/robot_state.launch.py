@@ -1,21 +1,18 @@
-# Launch the syncai_robot_state node — publishes syncai_common/RobotState at 1 Hz, with position
-# from TF (map -> <robot_id>/base_link, its height through <robot_id>/pointlio_body and
-# <robot_id>/lidar_top_imu) and forward velocity from the odom topic.
+# Launch the syncai_robot_state node. Three things come from the system INI:
 #
-# robot_id is read from the system config INI at launch time (same convention as
-# sys_manager.launch.py) and is used as the node namespace, as the `robot_id` node parameter, and
-# to rewrite the base_frame / body_frame / lidar_frame parameters, since TF frame names are not
-# namespaced by ROS. The global_frame stays "map".
-#
-# The same INI names the loaded map in [map] name; the launch passes it as the `map` node parameter,
-# so the published RobotState.map is the map this instance loaded, without editing
-# robot_state_params.yaml. It used to read [map] map (a gridmap.yaml path, from map_server's era);
-# the workspace dropped that key on 2026-10-28 with 2D navigation, after which every robot
-# published the params file's stale default (dp2f_full) whatever map it had loaded.
+# - [system] robot_id: the node's namespace, its `robot_id` parameter, and the prefix of the
+#   base_frame / body_frame / lidar_frame parameters (TF frame names are not namespaced by ROS;
+#   global_frame stays "map").
+# - [system] robot_model (g23 when absent): picks params/models/<robot_model>.yaml, loaded after
+#   robot_state_params.yaml. A model with no file, or one that leaves out a key, fails the
+#   launch: the code defaults are the G23's, and another robot on them would look healthy with
+#   half its state missing.
+# - [map] name: the `map` parameter, so RobotState.map is the map this instance loaded.
 
 import configparser
 import os
 
+import yaml
 from ament_index_python.packages import get_package_share_directory
 
 from launch import LaunchDescription
@@ -24,11 +21,25 @@ from launch.actions import DeclareLaunchArgument, OpaqueFunction
 from launch.substitutions import LaunchConfiguration
 from launch_ros.actions import Node
 
-# Absolute path so the INI resolves no matter what cwd the launch is started from. ~/robot_ws is
-# the workspace inside the robot container, where docker-compose bind-mounts the per-robot instance
-# INI over config/system.ini.
+# Absolute, so the INI resolves whatever cwd the launch is started from. ~/robot_ws is the
+# workspace inside the robot container.
 DEFAULT_SYSTEM_INI = os.path.expanduser("~/robot_ws/config/system.ini")
 FALLBACK_ROBOT_ID = "default_robot"
+
+# An INI with no [system] robot_model is a G23's.
+DEFAULT_ROBOT_MODEL = "g23"
+
+# What a model's file must set. An empty topic is a deliberate "not subscribed"; a missing key
+# would silently be the G23's.
+MODEL_KEYS = (
+    "odom_topic",
+    "battery_state_topic",
+    "wifi_status_topic",
+    "motor_states_topic",
+    "mode_topic",
+    "safety_locked_topic",
+    "lidar_frame",
+)
 
 logger = launch_logging.get_logger("robot_state.launch")
 
@@ -53,26 +64,67 @@ def read_robot_id(config_path: str) -> str:
     return robot_id
 
 
-def read_map(config_path: str) -> str | None:
-    """The loaded map's bare name from the INI, as the workspace's launch files and the backend
-    read it.
+def read_robot_model(config_path: str) -> str:
+    """[system] robot_model of the INI, `g23` when the key (or the file) is missing."""
+    config = configparser.ConfigParser()
+    config.read(config_path)
+    model = config.get("system", "robot_model", fallback="").strip().lower()
+    if not model:
+        logger.warning(
+            f"No [system] robot_model in '{config_path}'; reading it as '{DEFAULT_ROBOT_MODEL}'"
+        )
+        return DEFAULT_ROBOT_MODEL
+    return model
 
-    [map] name first. An older INI with no `name` key falls back to the parent directory of its
-    [map] map path (map/dp2f/gridmap.yaml -> dp2f), the backend's same fallback. An INI that names
-    no map (an empty `name:` is a robot with no map yet, the first deployment's INI) returns "":
-    RobotState.map is then empty rather than some other map's name. None only when the INI cannot
-    be read, which leaves the params-file `map` in place.
+
+def model_params(model: str) -> tuple[str, dict]:
+    """params/models/<model>.yaml in this package's share, and its parameters.
+
+    Raises when the file is missing, unreadable, or leaves out one of MODEL_KEYS. A new model's
+    file needs a colcon build of this package before a launch finds it (--symlink-install links
+    each file, not the directory).
+    """
+    path = os.path.join(
+        get_package_share_directory("syncai_robot_state"), "params", "models", f"{model}.yaml"
+    )
+    if not os.path.isfile(path):
+        raise RuntimeError(
+            f"robot_model '{model}' has no params/models/{model}.yaml in syncai_robot_state; "
+            "add one (see params/models/g23.yaml) and rebuild, or fix [system] robot_model"
+        )
+    try:
+        with open(path, encoding="utf-8") as f:
+            data = yaml.safe_load(f) or {}
+        params = (data.get("/**") or {}).get("ros__parameters") or {}
+    except (OSError, yaml.YAMLError, AttributeError) as e:
+        raise RuntimeError(f"robot_model '{model}': '{path}' is unreadable ({e})") from e
+    missing = [k for k in MODEL_KEYS if k not in params]
+    if missing:
+        raise RuntimeError(
+            f"robot_model '{model}': '{path}' leaves {missing} unset under /** "
+            "(the code defaults are the G23's)"
+        )
+    skipped = [k for k in MODEL_KEYS if k.endswith("_topic") and not params[k]]
+    logger.info(
+        f"robot_model '{model}': {path}"
+        + (f"; not subscribed: {', '.join(skipped)}" if skipped else "")
+    )
+    return path, params
+
+
+def read_map(config_path: str) -> str | None:
+    """[map] name of the INI: the loaded map's bare name, as the workspace's launch files and the
+    backend read it.
+
+    An INI that names no map (an empty `name:` is a robot with no map yet, the first deployment's
+    INI) returns "": RobotState.map is then empty rather than some other map's name. None only
+    when the INI cannot be read, which leaves the params-file `map` in place.
     """
     config = configparser.ConfigParser()
     if not config.read(config_path):
         return None
 
     name = config.get("map", "name", fallback="").strip()
-    if not name:
-        yaml_path = config.get("map", "map", fallback="").strip()
-        if yaml_path:
-            name = os.path.basename(os.path.dirname(yaml_path))
-
     if not name:
         logger.info(f"No [map] name in '{config_path}'; publishing an empty RobotState.map")
         return ""
@@ -87,36 +139,32 @@ def launch_setup(context, *args, **kwargs):
     config_path = LaunchConfiguration("system_config").perform(context)
     robot_id = read_robot_id(config_path)
     map_value = read_map(config_path)
+    model_file, model = model_params(read_robot_model(config_path))
 
     params_file = LaunchConfiguration("params_file")
 
-    # Override the yaml defaults with the INI robot_id. TF frame names are not namespaced by ROS,
-    # so the three robot frames get the robot_id prefix here. Later entries in this list take
-    # precedence over the params file.
     overrides = {
         "robot_id": robot_id,
         "base_frame": f"{robot_id}/base_link",
         "body_frame": f"{robot_id}/pointlio_body",
-        # The lidar's IMU, not the lidar: Point-LIO's body frame is the IMU, so that is the link
-        # that closes the body chain back onto the base. syncai_bringup's G23.urdf has it as
-        # lidar_top_imu under lidar_top (the lidar) since 2026-10; lidar_top here was ~5 cm off.
-        "lidar_frame": f"{robot_id}/lidar_top_imu",
+        # The model's link that closes the height chain, prefixed like the other frames.
+        "lidar_frame": f"{robot_id}/{model['lidar_frame']}",
     }
     # An INI with no map overrides too (with ""), so a stale params-file value is never published
     # for a robot that has none; only an unreadable INI leaves the params file's value.
     if map_value is not None:
         overrides["map"] = map_value
 
-    # No `name=`: the node is constructed as "syncai_robot_state", and the params file uses a bare
-    # /** key (rclrs does not expand /**/syncai_robot_state-style wildcards), so it matches in any
-    # namespace.
+    # No `name=`: the node names itself "syncai_robot_state".
     robot_state_node = Node(
         package="syncai_robot_state",
         executable="robot_state_node",
         namespace=robot_id,
         output="screen",
+        # All three under /**, so a later entry wins key by key.
         parameters=[
             params_file,
+            model_file,
             overrides,
         ],
     )
@@ -131,7 +179,7 @@ def generate_launch_description():
     declare_system_config = DeclareLaunchArgument(
         "system_config",
         default_value=DEFAULT_SYSTEM_INI,
-        description="Path to the system INI file providing [system] robot_id",
+        description="Path to the system INI file providing [system] robot_id and robot_model",
     )
 
     declare_params_file = DeclareLaunchArgument(

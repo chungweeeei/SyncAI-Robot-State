@@ -7,26 +7,19 @@
 
 use std::fmt;
 
-/// The hysteresis band, in percent (0-100).
+/// The hysteresis band, in percent (0-100): a bare comparison would flip `state` between IDLE
+/// and WARNING on every publish for a pack sitting on the threshold.
 ///
-/// A bare comparison would flip `state` between IDLE and WARNING on every publish for a pack
-/// sitting on the threshold — once a second at the shipped 1 Hz, ten times a second at the 10 Hz
-/// code default — and a state that flaps is one nobody can act on.
-///
-/// The fields are private so that `clear > warn` holds for every value that exists: the only ways
-/// to get one are [`Thresholds::new`], which checks, and [`Thresholds::default`], which is known
-/// good. The latch can therefore rely on the band being a band.
+/// The fields are private so that `clear > warn` holds for every value that exists.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Thresholds {
     warn: f64,
     clear: f64,
 }
 
-/// The default pair, and the fallback when a params file supplies an unusable one.
-///
-/// 20% is not a new number: it is the threshold in syncai_driver_manager's unwired
-/// "soc < 20%" safety TODO, the one the reference GaitMPC bridge acts on, and the one the
-/// frontend status strip hardcodes for its battery colour.
+/// The default pair, and the fallback when a params file supplies an unusable one. 20% is the
+/// number the frontend's status strip and syncai_driver_manager's safety TODO use for the same
+/// condition.
 pub const DEFAULT_WARN_PERCENTAGE: f64 = 20.0;
 pub const DEFAULT_CLEAR_PERCENTAGE: f64 = 25.0;
 
@@ -40,12 +33,8 @@ impl Default for Thresholds {
 }
 
 impl Thresholds {
-    /// Build a band, rejecting one that is not.
-    ///
-    /// Equal thresholds mean no hysteresis at all (the state flaps on sensor noise at the publish
-    /// rate); a clear value below the warn value means the latch can never clear. Neither is worth
-    /// honouring silently, so both come back as an [`InvalidBand`] for the caller to log and fall
-    /// back from, as the C++ version does at startup.
+    /// Build a band, rejecting one that is not: equal thresholds are no hysteresis at all, and
+    /// a clear value below the warn value is a latch that can never clear.
     pub fn new(warn: f64, clear: f64) -> Result<Self, InvalidBand> {
         if clear > warn {
             Ok(Self { warn, clear })
@@ -65,8 +54,7 @@ impl Thresholds {
     }
 }
 
-/// A warn/clear pair that is not a hysteresis band. Carries the pair so the log line can show
-/// what was supplied next to what is used instead.
+/// A warn/clear pair that is not a hysteresis band, carried for the log line.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct InvalidBand {
     pub warn: f64,
@@ -88,9 +76,7 @@ impl fmt::Display for InvalidBand {
 pub enum LatchChange {
     /// Either inside the hysteresis band, or already on the side the reading calls for.
     Held,
-    /// No evidence either way, so the latch keeps whatever it had. Carries what was seen, because
-    /// "no `battery_state` has ever arrived" and "a sample arrived and reads 0" are worth telling
-    /// apart in the log.
+    /// No evidence either way, so the latch keeps whatever it had.
     NoUsableSample {
         /// `None` when no `battery_state` has ever arrived; otherwise the reading that was
         /// rejected (always 0 or below, see [`LowBatteryLatch::update`]).
@@ -102,11 +88,8 @@ pub enum LatchChange {
     Cleared(f64),
 }
 
-/// Latched "the battery is low", driving `state = WARNING`.
-///
-/// This node only REPORTS. Crossing the threshold does not lie the robot down or block cmd_vel —
-/// syncai_driver_manager's `triggerSafeShutdown()` still has zero call sites, and who owns that
-/// actuation is deliberately still open.
+/// Latched "the battery is low", driving `state = WARNING`. It only REPORTS: crossing the
+/// threshold does not lie the robot down or block cmd_vel.
 #[derive(Default)]
 pub struct LowBatteryLatch {
     engaged: bool,
@@ -119,16 +102,9 @@ impl LowBatteryLatch {
 
     /// Advance the latch from the latest battery reading, in percent (0-100).
     ///
-    /// Two ways to read a low battery that is not one, both of which would latch WARNING on a
-    /// healthy robot, so neither moves the latch:
-    ///
-    /// 1. **No sample at all.** `battery_percentage` is reported as 0.0 until the first
-    ///    `battery_state` arrives, so a robot whose driver_manager has simply not started would
-    ///    otherwise look completely flat.
-    /// 2. **`percentage == 0`.** syncai_driver_manager parses the BMS section with a bare `strtod`
-    ///    rather than the validating parser it uses for every other section, so a non-numeric or
-    ///    empty token silently publishes 0.0. A robot at a genuine 0% is not powered on to be
-    ///    asked about.
+    /// Two readings would latch WARNING on a healthy robot, so neither moves the latch: no
+    /// sample at all (a driver_manager that has not started), and `percentage == 0`, which
+    /// syncai_driver_manager publishes for a BMS token it could not parse.
     pub fn update(&mut self, sample: Option<f64>, thresholds: Thresholds) -> LatchChange {
         let Some(percentage) = sample.filter(|p| *p > 0.0) else {
             return LatchChange::NoUsableSample { sample };
@@ -141,15 +117,14 @@ impl LowBatteryLatch {
             self.engaged = false;
             LatchChange::Cleared(percentage)
         } else {
-            // Between the two thresholds the latch is intentionally left alone — that gap is the
-            // hysteresis band.
+            // Between the two thresholds the latch is left alone: that gap is the band.
             LatchChange::Held
         }
     }
 }
 
 /// What one `battery_state` says about charging: its `power_supply_status`, reduced to the two
-/// values the [`ChargingLatch`] acts on. Kept free of the message's constants, as [`Status`] is.
+/// values the [`ChargingLatch`] acts on.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ChargeReading {
     /// `POWER_SUPPLY_STATUS_CHARGING`: the pack's net current over +0.1 A.
@@ -160,19 +135,13 @@ pub enum ChargeReading {
     Neither,
 }
 
-/// Latched "on the charger" (2026-11-18), driving `state = CHARGING`.
+/// Latched "on the charger", driving `state = CHARGING`.
 ///
-/// syncai_driver_manager derives `power_supply_status` from the sign of the pack's NET current
-/// with a 0.1 A deadband (`ChargeState::from_current`). A nearly full pack's charge current
-/// tapers into that deadband with the contacts still made, so a bare reading would drop a robot
-/// that is sitting on its charger from `CHARGING` to `IDLE` as it fills.
-///
-/// So it engages on a `Charging` reading and releases only on a `Discharging` one: a robot taken
-/// off the charger draws its own load and reads `Discharging` within a sample. Not a percentage
-/// rule (`charge.xml`'s WaitForCharging accepts "not discharging above 95 %" because it knows the
-/// robot has just lain down on the charger; this node does not, and a full robot standing idle
-/// elsewhere would read `CHARGING` by it). The price: a robot whose current sits in the deadband
-/// for some other reason after a charge keeps reading `CHARGING` until it next discharges.
+/// `power_supply_status` is the sign of the pack's NET current with a 0.1 A deadband, and a
+/// nearly full pack's charge current tapers into that deadband with the contacts still made. So
+/// the latch engages on a `Charging` reading and releases only on a `Discharging` one, which a
+/// robot taken off the charger reads within a sample. Not a percentage rule: a full robot
+/// standing idle elsewhere must not read `CHARGING`.
 #[derive(Default)]
 pub struct ChargingLatch {
     engaged: bool,
@@ -199,8 +168,8 @@ impl ChargingLatch {
     }
 }
 
-/// The coarse `state` rollup, one variant per `RobotStatus` value this node emits. Kept free of
-/// the message's constants so the precedence can be tested without ROS; `state.rs` maps it.
+/// The coarse `state` rollup, one variant per `RobotStatus` value. `state.rs` maps it to the
+/// message's constants.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Status {
     Error,
@@ -211,58 +180,45 @@ pub enum Status {
     Idle,
 }
 
-/// Everything the rollup reads, named: five bools in a row at a call site are five chances to
-/// pass them in the wrong order, and every wrong order type-checks.
+impl Status {
+    /// The `RobotStatus` constant's name, for the log: a line that says "state -> 4" sends its
+    /// reader to the .msg.
+    pub fn name(self) -> &'static str {
+        match self {
+            Status::Error => "ERROR",
+            Status::Uninitialized => "UNINITIALIZED",
+            Status::Running => "RUNNING",
+            Status::Charging => "CHARGING",
+            Status::Warning => "WARNING",
+            Status::Idle => "IDLE",
+        }
+    }
+}
+
+/// Everything the rollup reads, named: five bools in a row would type-check in any order.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Rollup {
     /// A failure is latched (`Lifecycle::fault`).
     pub error: bool,
-    /// An operator has confirmed the position AND there is a pose to report. See
-    /// [`Rollup::initialized`].
+    /// An operator has confirmed the position AND there is a pose to report
+    /// (`Lifecycle::is_initialized`).
     pub initialized: bool,
     /// A task is running (`Lifecycle::task`).
     pub running: bool,
-    /// The [`ChargingLatch`]: engaged by the charger delivering more than the robot draws, held
-    /// through the taper of a filling pack.
+    /// The [`ChargingLatch`].
     pub charging: bool,
     /// The [`LowBatteryLatch`].
     pub low_battery: bool,
 }
 
-impl Rollup {
-    /// The one definition of "initialized", shared by the rollup and by `begin_task`'s gate so
-    /// that the published state and the answer a task gets cannot disagree.
-    ///
-    /// `confirmed` is the operator's confirmation of the localizer's current estimate.
-    /// `pose_available` is the old meaning of UNINITIALIZED, kept as a second condition: with no
-    /// `map -> base_link` the pose in the message is a zero placeholder, and a state that claimed
-    /// otherwise would be lying about the very field beside it. In practice it cannot hold a
-    /// confirmed robot back — a converged guess needs the odometry the transform comes with —
-    /// which is why it can be a condition here without being a reason given to the operator.
-    pub fn initialized(confirmed: bool, pose_available: bool) -> bool {
-        confirmed && pose_available
-    }
-}
-
-/// Most-severe-first.
+/// Most-severe-first. **The order is a contract with syncai_backend** (README, "The state
+/// machine"):
 ///
-/// `Error` outranks everything (2026-11): it is the one state that stops EVERY task and that
-/// only a person can end, so nothing may sit in front of it — an operator who sees
-/// UNINITIALIZED confirms the position and still has a robot that refuses every task.
-///
-/// `Uninitialized` outranks the rest: "nobody has confirmed where the robot is" is the more
-/// fundamental fact, and above `Running` on purpose. A consumer can then read "neither `Error`
-/// nor `Uninitialized`" as "the position is confirmed" without a field for it. The price is that
-/// a posture task run on an unconfirmed robot reads `Uninitialized` while it runs; `state_message`
-/// and the console's own job bar say that it does.
-///
-/// `Running` outranks the battery states: what the robot is doing matters more to someone
-/// deciding whether to send it a task than how full it is, and the battery percentage is in the
-/// message either way.
-///
-/// `Charging` outranks `Warning` (2026-11-18): a low pack on its charger is the problem being
-/// solved, not one to raise. The low-battery latch keeps running underneath, so a robot taken
-/// off the charger still low reads `Warning` again on the next tick.
+/// * `Error` first: it stops EVERY task and only a person ends it.
+/// * `Uninitialized` above `Running`, so "neither `Error` nor `Uninitialized`" reads as "the
+///   position is confirmed" without a field for it.
+/// * `Charging` above `Warning`: a low pack on its charger is the problem being solved. The
+///   low-battery latch keeps running underneath.
 pub fn derive_status(facts: Rollup) -> Status {
     if facts.error {
         Status::Error
@@ -394,14 +350,6 @@ mod tests {
             Status::Warning
         );
         assert_eq!(derive_status(AT_REST), Status::Idle);
-    }
-
-    #[test]
-    fn initialized_needs_both_the_confirmation_and_a_pose() {
-        assert!(Rollup::initialized(true, true));
-        assert!(!Rollup::initialized(true, false));
-        assert!(!Rollup::initialized(false, true));
-        assert!(!Rollup::initialized(false, false));
     }
 
     #[test]

@@ -3,19 +3,12 @@
 The ROS 2 package `syncai_robot_state`, written with [`ros2_rust`](https://github.com/ros2-rust/ros2_rust)
 (`rclrs` 0.8), plus a Docker environment for developing it on its own.
 
-It is a Rust port of the C++ (rclcpp) `syncai_robot_state` in SyncAI-Robot-Workspace, and **its
-external interface is deliberately identical**: the node name `syncai_robot_state`, the executable
-`robot_state_node`, parameter names, topics, message types, QoS and the service it calls are all
-the same, so it is a drop-in replacement — **of the reporting half**. Since 2026-11 this node
-also owns the robot's state machine and serves `set_robot_state` / `begin_task` / `end_task`,
-which the C++ version never had ([The state machine](#the-state-machine)). In the reporting half
-there are two deliberate exceptions: the
-`safety_locked` subscription, which fills `low_level_mode.safety_state` — a field the backend has
-to rebuild against SyncAI-Robot-Interface to read, though nothing it reads today changed — and
-`localization_status.position.z`, which is base_link's real height read through the lidar rather
-than the planar chain's 0 (two more frame parameters). For behavioural detail the C++ README is
-authoritative; [Differences from the C++ version](#differences-from-the-c-version) below lists
-every place this port knowingly deviates, both exceptions included.
+It aggregates the robot's status sources into one `syncai_common/RobotState` and owns the robot's
+state machine ([The state machine](#the-state-machine)). **Its external interface is a contract
+with `syncai_backend`**, which is out of tree: the node name `syncai_robot_state`, the executable
+`robot_state_node`, parameter names, topics, message types, QoS, the three services it serves and
+the one it calls. Widening a field is free; changing or removing one is a cross-repository
+change. [Design notes](#design-notes) lists the choices that still constrain an edit.
 
 **This repo is itself a single colcon package** (`package.xml` / `Cargo.toml` live at the root).
 Like SyncAI-Robot-Driver-Manager, whose layout and conventions it follows, it is pulled into
@@ -24,7 +17,7 @@ SyncAI-Robot-Workspace with vcstool as `src/syncai_robot_state`.
 ## The node
 
 One node that aggregates the robot's scattered status sources into a single
-`syncai_common/RobotState` at **1 Hz as shipped** (10 Hz code default) on the relative topic
+`syncai_common/RobotState` at **1 Hz** on the relative topic
 `robot_state`, so it lands on `<robot_id>/robot_state`.
 
 ```
@@ -43,13 +36,13 @@ One node that aggregates the robot's scattered status sources into a single
     syncai_backend ──set_robot_state────────►  syncai_robot_state   (the operator's Confirm control)
 ```
 
-One publisher, one timer, three services, and syncai_backend as the only consumer and caller —
-which has been out of tree since 2026-09, so the topic and the services are a cross-repository
+One publisher, two timers, three services, and syncai_backend as the only consumer and caller —
+which is out of tree, so the topic and the services are a cross-repository
 contract: widening a field is free, changing or removing one is not.
 
 Most of the message is a straight copy: a yaw extraction, the height through the lidar, a unit
 conversion, the TF-presence flag, one latched threshold (low battery → `WARNING`) and the
-battery's charge status (→ `CHARGING`). **`state` is the exception since 2026-11**: it rolls up a
+battery's charge status (→ `CHARGING`). **`state` is the exception**: it rolls up a
 state machine this node owns — whether an operator has confirmed the position, whether a task is
 running, whether a failure is latched — and through `begin_task` that is a decision the backend
 obeys. It is the one thing here that is not a report. Still no threshold commands the robot to do
@@ -64,18 +57,26 @@ name (`<robot_id>/base_link`) instead.
 | Direction | Name | Type | QoS |
 |---|---|---|---|
 | Publish | `robot_state` | `syncai_common/RobotState` | BEST_EFFORT, VOLATILE, KeepLast(1) |
-| Subscribe | `odom` | `nav_msgs/Odometry` | SensorData |
-| Subscribe | `battery_state` | `sensor_msgs/BatteryState` | SensorData |
-| Subscribe | `wifi_status` | `syncai_common/WifiStatus` | BEST_EFFORT, VOLATILE, KeepLast(1) |
-| Subscribe | `motor_states_low_rate` | `syncai_common/MotorStates` | SensorData. driver_manager's 20 Hz copy of `motor_states` (~200 Hz), since 2026-11: only the latest sample is used |
-| Subscribe | `mode` | `std_msgs/Int32MultiArray` | RELIABLE, VOLATILE, KeepLast(10) |
-| Subscribe | `safety_locked` | `std_msgs/Bool` | RELIABLE, TRANSIENT_LOCAL, KeepLast(1) |
-| Subscribe | `localization_status` | `syncai_common/LocalizationStatus` | RELIABLE, TRANSIENT_LOCAL, KeepLast(1). The localizer's facts, published on a change only (2026-11) |
+| Subscribe | `odom_topic`: `odom` | `nav_msgs/Odometry` | SensorData |
+| Subscribe | `battery_state_topic`: `battery_state` | `sensor_msgs/BatteryState` | SensorData |
+| Subscribe | `wifi_status_topic`: `wifi_status` | `syncai_common/WifiStatus` | BEST_EFFORT, VOLATILE, KeepLast(1) |
+| Subscribe | `motor_states_topic`: `motor_states_low_rate` | `syncai_common/MotorStates` | SensorData. driver_manager's 20 Hz copy of `motor_states` (~200 Hz): only the latest sample is used |
+| Subscribe | `mode_topic`: `mode` | `std_msgs/Int32MultiArray` | RELIABLE, VOLATILE, KeepLast(10) |
+| Subscribe | `safety_locked_topic`: `safety_locked` | `std_msgs/Bool` | RELIABLE, TRANSIENT_LOCAL, KeepLast(1) |
+| Subscribe | `localization_status` | `syncai_common/LocalizationStatus` | RELIABLE, TRANSIENT_LOCAL, KeepLast(1). The localizer's facts, published on a change only |
 | Subscribe | `/tf`, `/tf_static` | `tf2_msgs/TFMessage` | KeepLast(100), reliable; `/tf_static` also TRANSIENT_LOCAL |
 | Service | `set_robot_state` | `syncai_common/SetRobotState` | The operator's switch: confirm / withdraw the position, release an error |
 | Service | `begin_task` | `syncai_common/BeginTask` | May this task start? An acceptance is the transition to `RUNNING` |
 | Service | `end_task` | `syncai_common/EndTask` | How an accepted task ended; `FAILED` latches `ERROR` |
 | Service client | `get_mode` | `syncai_common/GetMode` | polled at `mode_poll_rate`, at most one request in flight |
+
+**Six topic names are parameters**, set per robot model in
+`params/models/<robot_model>.yaml` (see "Parameters"); the names above are the G23's, and the code
+defaults. An empty name is **not subscribed**, logged once at startup
+(`[Subscriptions] mode: no topic set for this robot model, not subscribed`), and the RobotState
+fields it feeds stay at their defaults, as they do while a publisher is missing. The QoS of each
+is fixed in code whatever the name. `localization_status` is not one of them: it is the
+localizer's, in this stack on every model, and keeps its fixed relative name.
 
 `mode`, `safety_locked` and `localization_status` are **the only RELIABLE subscriptions in this
 node**, mirroring their publishers (`syncai_driver_manager`, and `syncai_localizer` for the last): both topics are edge-triggered rather than periodic, so a
@@ -104,16 +105,30 @@ RELIABLE subscriber, so subscribing with the default rclcpp/rclpy QoS receives n
 | Parameter | Default | Set by the launch file |
 |---|---|---|
 | `robot_id` | `""` (yaml: `default_robot`) | `[system] robot_id` from the INI |
-| `map` | `""` | `[map] name` from the INI (an older INI's `[map] map` path → its directory name; no map named → `""`) |
+| `map` | `""` | `[map] name` from the INI (no map named → `""`) |
 | `global_frame` | `map` | — (stays unprefixed) |
 | `base_frame` | `base_link` | `<robot_id>/base_link` |
-| `body_frame` | `pointlio_body` | `<robot_id>/pointlio_body` (not in the C++ version) |
-| `lidar_frame` | `lidar_top_imu` | `<robot_id>/lidar_top_imu` (not in the C++ version; `lidar_top` until 2026-10) |
-| `transform_tolerance` | `0.1` | — (carried for parity; has no effect — see below) |
-| `publish_rate` | `10.0` Hz | — (params file only; **the shipped file says `1.0`**) |
+| `body_frame` | `pointlio_body` | `<robot_id>/pointlio_body` |
+| `lidar_frame` | `lidar_top_imu` | `<robot_id>/` + the model file's value (G23 `lidar_top_imu`, M20 `imu`) |
+| `odom_topic` … `safety_locked_topic` | the G23's names (table above) | — (the model file) |
+| `publish_rate` | `1.0` Hz | — (params file only) |
 | `mode_poll_rate` | `1.0` Hz | — (params file only) |
 | `low_battery_warn_percentage` | `20.0` % | — (params file only) |
 | `low_battery_clear_percentage` | `25.0` % | — (params file only) |
+
+**Per robot model** (the layout `syncai_driver_manager` has): the launch reads
+`[system] robot_model` from the INI (`g23` when absent) and loads `params/models/<robot_model>.yaml`
+after `robot_state_params.yaml`, all three layers under `/**`, so a later one wins key by key. A
+model's file sets the six topics and `lidar_frame` (unprefixed; the launch adds `<robot_id>/`), and
+the launch **refuses** a model with no file or one that leaves one of them out: the code defaults
+are the G23's. `g23.yaml` holds those names. `m20.yaml` (DEEP Robotics Lynx M20)
+keeps the names that have a publisher there (`battery_state` is `syncai_driver_manager`'s
+re-publication of the vendor's `/BATTERY_DATA`), leaves `motor_states_topic` and `mode_topic` empty
+(the vendor's joint data and gait state are drdds types this node does not read, the latter only
+in the integrator's drdds), and sets `lidar_frame: imu`, the vendor's body IMU that Point-LIO's
+body frame is there and the link `syncai_lio_bridge` closes on too — not `lidar_link`, the
+merged cloud's frame at `base_link`'s origin, through which the height reads 0.0435 m high. A new
+model's file needs a colcon build.
 
 All are **load-time only** and declared read-only, so `ros2 param set` is rejected rather than
 silently ignored. A `low_battery_clear_percentage` at or below the warn value is rejected at
@@ -121,14 +136,16 @@ startup and both fall back to 20/25.
 
 ### The state machine
 
-Until 2026-11 `state` was derived from the TF tree and the battery, and `UNINITIALIZED` meant only
-"`map → base_link` has never been seen". The localizer broadcasts that transform from Point-LIO's
-first odometry on — the identity before anything has converged, the previous map's correction
-after a map switch — so the state read `IDLE` a few seconds after boot and stayed `IDLE` through a
-switch, and a task (a scheduled one above all, which nobody is watching) drove off from a pose no
-one had looked at. `RUNNING` and `ERROR` were declared and never emitted.
+**Why there is one.** `map → base_link` existing says nothing about where the robot is: the
+localizer broadcasts that transform from Point-LIO's first odometry on — the identity before
+anything has converged, the previous map's correction after a map switch. A `state` derived from
+it read `IDLE` a few seconds after boot and through a map switch, and a task (a scheduled one
+above all, which nobody is watching) drove off from a pose no one had looked at.
 
-Now this node owns the machine (`lifecycle.rs`) and is the one judge of whether a task may start:
+**Why it is here**, not in the localizer: most of it is not about localization. A task never
+touches the localizer, and `RUNNING` / `ERROR` would have nothing to do there. The localizer
+reports facts (`localization_status`) and this node (`lifecycle.rs`) decides — it is the one judge
+of whether a task may start:
 
 ```
 start ──► UNINITIALIZED ──set_robot_state(IDLE), needs converged──► IDLE
@@ -200,9 +217,9 @@ bring the localizer up afresh beside it — and the safe one for a crash: it can
 confirmation, never invent one. The mapping session runs no localizer, so the robot is
 `UNINITIALIZED` for the whole run and still takes a task that needs no position.
 
-**ERROR has more than one cause by design.** Today the one cause is a failed task. A fault
+**ERROR is meant to have more than one cause.** Today the one cause is a failed task. A fault
 reported by `syncai_driver_manager` is to be the second; it has no such signal yet. When it does,
-it is a `FaultSource` variant, a subscription and one call — the latch, the refusals and the
+`Fault` gains a source, the node a subscription and one call — the latch, the refusals and the
 release do not change.
 
 Every transition and every refusal is logged with the values that decided it (the task id,
@@ -334,17 +351,18 @@ best-effort.
 ├── Cargo.toml / Cargo.lock
 ├── rustfmt.toml / clippy.toml / .editorconfig
 ├── launch/robot_state.launch.py    # reads robot_id (and [map] name) from system.ini
-├── params/robot_state_params.yaml  # rates, frames, battery thresholds
+├── params/robot_state_params.yaml  # rates, frames, battery thresholds (every model)
+├── params/models/<model>.yaml      # g23 / m20: input topics, lidar_frame
 ├── src/
 │   ├── main.rs
 │   └── robot_state_node/
 │       ├── mod.rs          # wiring: parameters → publisher → one worker → subscriptions + timers
-│       ├── parameters.rs   # the eleven load-time parameters, and Hz -> period
-│       ├── state.rs        # the worker payload, sample intake, the service handlers, and the build-and-publish tick
+│       ├── parameters.rs   # the load-time parameters, and Hz -> period
+│       ├── state.rs        # the worker payload, sample intake, and the build-and-publish tick
 │       ├── subscribers.rs  # the nine subscriptions and their QoS
-│       ├── services.rs     # set_robot_state / begin_task / end_task, on the same worker
+│       ├── services.rs     # set_robot_state / begin_task / end_task and their handlers
 │       ├── lifecycle.rs    # the robot's state machine                       (pure, unit-tested)
-│       ├── mode_poll.rs    # the get_mode client poll and its in-flight guard
+│       ├── mode_poll.rs    # the get_mode client poll, its reply collected on the worker
 │       ├── tf.rs           # the TF buffer and lookup that replace tf2_ros  (pure, unit-tested)
 │       ├── health.rs       # the battery latches and the `state` rollup      (pure, unit-tested)
 │       └── wifi.rs         # WifiStatus -> the wifi_info JSON string         (pure, unit-tested)
@@ -358,75 +376,65 @@ best-effort.
 converted at the subscription boundary — so their tests need neither a ROS environment nor the
 robot, the same split `protocol.rs` has in syncai_driver_manager.
 
-## Differences from the C++ version
+## Design notes
 
-* **`state` can be `CHARGING`** (2026-11-18), from `battery_state.power_supply_status`, outranking
-  `WARNING`. The C++ version never emits it: when it was written syncai_driver_manager hardcoded
-  that status to `UNKNOWN`; the Rust driver_manager derives it from the current's sign. Same
-  field, same constant (`RobotStatus.CHARGING` = 5, declared since the renumbering), so nothing
-  needs a rebuild.
-* **`safety_locked` is subscribed, and `low_level_mode.safety_state` is filled from it.** The one
-  deliberate widening of the interface: the C++ version has neither, because the topic itself is a
-  Rust-only addition in syncai_driver_manager. It needs `syncai_common` at or after
-  SyncAI-Robot-Interface `306f04a` (PR #6, merged into `dev`), which added the field — so unlike
-  everything else in this list, the backend does have to rebuild against the new interface to
-  read it.
+The node began as a port of a C++ (rclcpp) node that no longer exists; nothing is checked against
+it any more. These are the choices that still constrain an edit.
+
 * **`localization_status.position.z` is base_link's real height, not the z of
-  `map -> base_link`.** The second deliberate deviation. syncai_lio_bridge broadcasts
-  `odom -> base_link` and `map -> odom` planar for the 2D nav stack, so the chain the C++ reads
-  reports z = 0 on every storey, and an upstairs robot reads as standing on the ground floor. The
-  height is read instead through the one chain that still climbs, Point-LIO's
-  `map -> <robot_id>/pointlio_odom -> <robot_id>/pointlio_body` (the body frame is the lidar's
-  built-in IMU), closed onto the base with the URDF's static
+  `map -> base_link`.** syncai_lio_bridge broadcasts `odom -> base_link` and `map -> odom` planar
+  for the 2D nav stack, so that chain reports z = 0 on every storey, and an upstairs robot reads
+  as standing on the ground floor. The height is read instead through the one chain that still
+  climbs, Point-LIO's `map -> <robot_id>/pointlio_odom -> <robot_id>/pointlio_body` (the body
+  frame is the lidar's built-in IMU), closed onto the base with the URDF's static
   `<robot_id>/base_link -> <robot_id>/lidar_top_imu`:
   `map <- base = (map <- body) · (base <- lidar)⁻¹`, in full 3D, because once the base pitches on
   a stair the lidar's 0.195 m forward offset moves its height too. This is the same compose the
   backend's telemetry does in `TelemetrySubscriber._lio_odom_cb`. Two parameters name the frames,
   `body_frame` and `lidar_frame`, prefixed with `<robot_id>/` by the launch file like `base_frame`.
-  `lidar_frame` was `lidar_top` until 2026-10, when syncai_bringup's URDF split the lidar
-  (`lidar_top`, the frame its cloud is stamped with) from its IMU (`lidar_top_imu`, `-t_il` below
-  it); closing the IMU's chain through the lidar put the height ~4.5 cm off.
-  * **x / y / yaw and `localization_valid` are unchanged**: they still come from
-    `map -> base_link`, which is what the nav stack drives by. Only a failed planar lookup withholds
-    the pose.
+  `lidar_frame` must be the IMU's link, not the lidar's: closing the IMU's chain through the G23's
+  `lidar_top` put the height ~4.5 cm off.
+  * **x / y / yaw and `localization_valid`** come from `map -> base_link`, which is what the nav
+    stack drives by. Only a failed planar lookup withholds the pose.
   * **While the lidar chain is missing** (Point-LIO not up, a wrong frame name) the planar z is
-    reported, as the C++ does, with a throttled warning — never a skipped tick.
+    reported with a throttled warning — never a skipped tick.
 * **TF is looked up by this package, not by tf2_ros.** rclrs has no `tf2_ros` binding, so the node
   subscribes `/tf` and `/tf_static` itself and walks the tree in `src/robot_state_node/tf.rs`. It
   keeps only the newest transform per child frame, with no time history, no interpolation and no
-  cache expiry. The C++ looks up at `tf2::TimePointZero`, which resolves to the newest sample
-  anyway, so nothing is lost on the lookup this node actually performs.
-  * **Consequence, shared with the C++ version but not stated there:** once `map -> base_link` has
-    been seen ONCE, `localization_valid` stays true forever, even if the localizer dies and the
-    pose freezes. tf2 would not catch it either — it never drops the newest entry for a frame.
-  * **`transform_tolerance` therefore has no effect**, in either version. In the C++ the
-    non-blocking `canTransform()` gate means it only ever applied to a race between the check and
-    the call; here the lookup is a few hash lookups against an in-memory map, so that race does not
-    exist. The parameter is kept so the params file and `ros2 param list` stay identical.
-* **Parameters are declared read-only**, so `ros2 param set` is rejected. The C++ reads each
-  parameter once and has no `add_on_set_parameters_callback`, so a set there appears to succeed and
-  changes nothing. Same effective behaviour, made visible.
-* **One worker instead of two callback groups and a mutex.** The nine subscriptions, the three services and both
-  timers run on a single rclrs `Worker`, whose callbacks never overlap — which is exactly the
-  protection the C++ `mutex_` provides, with no lock to take. The C++ needs a second
-  `MutuallyExclusive` group because `tf2_ros::Buffer::transform()` blocks for the whole
-  `transform_tolerance` when the transform is absent; nothing in this port blocks. The one
-  exception is the `get_mode` response callback, which the executor runs on its own task pool and
-  which reaches a small `Mutex` in `mode_poll.rs`.
+  cache expiry: the lookup is always at the latest available time, so a history would never be
+  read.
+  * **Consequence:** once `map -> base_link` has been seen ONCE, `localization_valid` stays true
+    forever, even if the localizer dies and the pose freezes. tf2 would not catch it either — it
+    never drops the newest entry for a frame.
+  * **There is no `transform_tolerance` parameter.** The lookup is a few hash lookups against an
+    in-memory map, with nothing to wait for. A params file that still sets it is not an error; the
+    key is ignored.
+* **Parameters are declared read-only**, so `ros2 param set` is rejected rather than silently
+  ignored: every value is read once, at startup.
+* **One worker, no callback groups.** The nine subscriptions, the three services and both timers
+  run on a single rclrs `Worker`, whose callbacks never overlap, so the node's state needs no
+  lock, and has none. Nothing on it blocks: the pose comes from the in-memory TF buffer and the
+  mode poll is an asynchronous send whose reply the poll timer collects on a later tick, from the
+  `Promise` the request returned — rclrs would run a response *callback* on the executor's task
+  pool, outside the worker.
 * **The params YAML key is `/**`, not `/**/syncai_robot_state`.** rclrs only matches keys that are
   exactly `/**` or the node's full name (`/<robot_id>/syncai_robot_state`) and **does not expand
   wildcards**; `/**/syncai_robot_state` raises no error, it just silently falls back to the code
-  defaults for everything — including a 10 Hz publish rate instead of the intended 1 Hz.
+  defaults for everything.
 * **An abandoned `get_mode` request is not pruned.** rclrs has no `prune_pending_requests`, so when
-  a reply is lost mid-flight the in-flight guard still releases after 5 polls and a fresh request
-  goes out, but the dead callback stays in the client's request board. While sys_manager is simply
-  down, the readiness check stops us sending at all, so this costs one closure per lost reply.
-  Each request carries a generation number, so should the abandoned reply arrive after all it is
-  recognised and ignored rather than releasing the guard under its replacement or overwriting the
-  fresher answer.
-* **`wifi_info` is built with serde_json rather than nlohmann/json**, and produces the same bytes:
-  serde_json's default map is a `BTreeMap`, so keys come out alphabetically ordered exactly as
-  nlohmann's `std::map`-backed object does, and no sample still dumps to the literal string `null`.
+  a reply is lost mid-flight the request is given up on after 5 polls and a fresh one goes out,
+  but its entry stays in the client's request board. While sys_manager is simply down, the
+  readiness check stops us sending at all, so this costs one entry per lost reply. Giving up is
+  dropping the request's `Promise`: should the abandoned reply arrive after all, rclrs discards
+  it, so it cannot overwrite the fresher answer.
+* **`RobotState.mode` lags a mode switch by up to two poll periods**: one until the next request,
+  one until the tick that collects its reply.
+* **`wifi_info` is a JSON string whose bytes are a contract**: the backend parses it. It is built
+  with serde_json, whose default map is a `BTreeMap`, so keys come out alphabetically ordered, and
+  no sample is the literal string `null` — not `""`, not `{}`.
+* **`low_level_mode.safety_state` needs `syncai_common` at or after SyncAI-Robot-Interface
+  `306f04a`** (PR #6), which added the field: a backend built against an older interface cannot
+  read it.
 * **There is no SIGINT handler.** rclrs does not handle signals, so Ctrl-C / `ros2 launch` shutdown
   terminates the process with the default action and `Drop` does not run. A process backgrounded
   with `&` from a non-interactive shell script ignores SIGINT; stop it with SIGTERM in scripts.
@@ -434,8 +442,7 @@ robot, the same split `protocol.rs` has in syncai_driver_manager.
 ## rclrs notes
 
 * **The executor comes before the node.** `Context::default_from_env()?.create_basic_executor()`,
-  then `executor.create_node(..)`, then `executor.spin(..)`. There is no equivalent of the C++
-  main's "hold the node in a named variable" trap.
+  then `executor.create_node(..)`, then `executor.spin(..)`.
 * **A Worker is rclrs's callback group.** `node.create_worker(payload)` gives callbacks of the
   shape `FnMut(&mut Payload, Msg)`; callbacks under one worker run one at a time, while different
   workers run in parallel on their own threads. Callbacks created from the node itself all queue on
@@ -472,13 +479,13 @@ vcs import < src/syncai_robot_state/interface.repos           # first time
 vcs import --force < src/syncai_robot_state/interface.repos   # discard local changes / change version
 ```
 
-## Known limits (inherited from the C++ version)
+## Known limits
 
 * **No battery-sample staleness detection.** The last sample never expires, so if
   `syncai_driver_manager` dies the latch freezes on its last verdict: died at 15% → `WARNING`
   forever (errs safe), died at 80% → `IDLE` forever (misleading).
 * **`WARNING` carries no reason.** A second `WARNING` condition will need a reason field or bitmask.
-  (`ERROR` and `UNINITIALIZED` do have one since 2026-11: `state_message`.)
+  (`ERROR` and `UNINITIALIZED` do have one: `state_message`.)
 * **`localization_status` has no liveness either.** It is latched and published on a change only,
   so a localizer that died after reporting `converged: true` leaves the position confirmable, and
   a confirmed robot confirmed. Going lost does not withdraw a confirmation: the localizer's health

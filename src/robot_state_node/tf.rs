@@ -1,37 +1,19 @@
-//! The TF lookup the C++ node gets from `tf2_ros::Buffer` + `TransformListener`.
+//! The TF lookup `tf2_ros` would give: rclrs has no binding for it, so the node subscribes `/tf`
+//! and `/tf_static` itself and feeds the transforms into [`TfBuffer`]. [`TfBuffer::robot_pose`]
+//! answers the one question this node asks: where is the base in the global frame, at the latest
+//! available time.
 //!
-//! rclrs has no `tf2_ros` binding, so the node subscribes `/tf` and `/tf_static` itself and feeds
-//! the transforms into [`TfBuffer`]. [`TfBuffer::robot_pose`] then answers the one question this
-//! node ever asks: where is `base_frame` in `global_frame`, at the latest available time — its
-//! x / y / yaw from that chain, its height through the lidar (see
-//! [`TfBuffer::height_through_lidar`] for why the two differ).
+//! Pure: no ROS types; the subscription converts at the boundary.
 //!
-//! Nothing here touches ROS types — the subscription converts at the boundary — so the whole
-//! module is unit-testable without a ROS environment or the robot, like `protocol.rs` in
-//! syncai_driver_manager.
-//!
-//! # What this deliberately does not do
-//!
-//! * **No time history, no interpolation.** Only the newest transform per child frame is kept.
-//!   The C++ looks up at `tf2::TimePointZero`, which tf2 resolves to the newest sample anyway, so
-//!   a history would never be read.
-//! * **No separate static cache.** tf2 stores `/tf_static` in a cache that never expires; this
-//!   buffer expires nothing at all, so the distinction has nothing to do. Both subscriptions feed
-//!   one map and the last publisher of a given child frame wins, as in tf2.
-//! * **No cache expiry.** tf2 drops entries older than its 10 s cache window but never drops the
-//!   newest one for a frame, so a frozen publisher leaves a stale transform in place there too.
-//!
-//! That last point has a consequence the C++ version shares and does not state: once
-//! `map -> base_link` has been seen ONCE, `localization_valid` stays true forever, even if the
-//! localizer dies and the pose freezes. `transform_tolerance` does not catch it in either version
-//! — see the note on that parameter in `parameters.rs`.
+//! Only the newest transform per child frame is kept: no time history, no interpolation, no
+//! separate static cache, no expiry. So once `map -> base_link` has been seen ONCE,
+//! `localization_valid` stays true forever, even if the localizer dies and the pose freezes.
 
 use std::collections::HashMap;
 use std::fmt;
 
-/// How far up the tree a walk may go before the tree is declared malformed. TF is a tree, so a
-/// real chain is a handful of links; only a publisher that made a frame its own ancestor can
-/// exceed this, and without the bound that walk would not terminate.
+/// How far up the tree a walk may go before the tree is declared malformed: a publisher that
+/// made a frame its own ancestor would otherwise be walked forever.
 const MAX_CHAIN_DEPTH: usize = 100;
 
 /// How far a quaternion's norm may stray from 1 before the transform is rejected. Same tolerance
@@ -70,8 +52,8 @@ impl Quaternion {
         }
     }
 
-    /// The inverse rotation. Only correct for a unit quaternion, which `TfBuffer::insert` is what
-    /// guarantees: it rejects anything whose norm is not 1.
+    /// The inverse rotation. Only correct for a unit quaternion, which `TfBuffer::insert`
+    /// guarantees.
     fn conjugate(self) -> Self {
         Self {
             x: -self.x,
@@ -97,12 +79,8 @@ impl Quaternion {
         (self.x * self.x + self.y * self.y + self.z * self.z + self.w * self.w).sqrt()
     }
 
-    /// The Z component of the ZYX Euler decomposition, matching `tf2::getYaw`.
-    ///
-    /// The degenerate branch is tf2's: at a pitch of +/-90 degrees yaw and roll describe the same
-    /// rotation, and tf2 resolves that by putting all of it in roll and reporting a yaw of 0. A
-    /// quadruped on the ground never reaches it, but reproducing it keeps this a port rather than
-    /// an approximation.
+    /// The Z component of the ZYX Euler decomposition, matching `tf2::getYaw`, its degenerate
+    /// branch included: at a pitch of +/-90 degrees tf2 reports a yaw of 0.
     pub fn yaw(self) -> f64 {
         let m20 = 2.0 * (self.x * self.z - self.w * self.y);
         if m20.abs() >= 1.0 {
@@ -123,8 +101,7 @@ fn cross(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
 }
 
 /// A rigid transform, read as `parent <- child`: the child frame expressed in the parent's
-/// coordinates. That is exactly what one `geometry_msgs/TransformStamped` carries, with
-/// `header.frame_id` the parent and `child_frame_id` the child.
+/// coordinates, as one `geometry_msgs/TransformStamped` carries it.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Transform {
     pub translation: [f64; 3],
@@ -156,8 +133,7 @@ impl Transform {
     }
 }
 
-/// What the node takes from a transform: a position plus a heading, which is all
-/// `RobotLocalizationStatus.position` carries.
+/// What the node takes from a transform: a position plus a heading.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Pose {
     pub x: f64,
@@ -165,6 +141,23 @@ pub struct Pose {
     pub z: f64,
     /// Radians.
     pub yaw: f64,
+}
+
+/// The four frames [`TfBuffer::robot_pose`] reads a pose through.
+///
+/// TF frame names are not namespaced by ROS; the launch file prefixes `base`, `body` and `lidar`
+/// with `<robot_id>/` and leaves `global` as plain `map`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Frames {
+    /// The frame the pose is reported in.
+    pub global: String,
+    pub base: String,
+    /// Point-LIO's body frame, which is the lidar's built-in IMU: the one chain whose z still
+    /// climbs (see [`TfBuffer::height_through_lidar`]).
+    pub body: String,
+    /// The URDF's link for that IMU (the G23's `lidar_top_imu`), whose static `base -> lidar`
+    /// closes the body chain back onto the base.
+    pub lidar: String,
 }
 
 /// What [`TfBuffer::robot_pose`] answers: the pose `RobotState` reports, and whether its z is the
@@ -177,8 +170,7 @@ pub struct ReportedPose {
     pub planar_z_reason: Option<LookupError>,
 }
 
-/// Why a transform was not stored. The caller logs it; the buffer keeps its previous value for
-/// that frame, the same way tf2's `setTransform` returns false and changes nothing.
+/// Why a transform was not stored. The buffer keeps its previous value for that frame.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum InvalidTransform {
     /// `header.frame_id == child_frame_id`. A frame cannot be its own parent.
@@ -204,8 +196,8 @@ impl fmt::Display for InvalidTransform {
     }
 }
 
-/// Why a lookup failed. All three mean the same thing to the node — `localization_valid = false`
-/// — but they say very different things to whoever reads the log.
+/// Why a lookup failed. All three mean `localization_valid = false` to the node; the log tells
+/// them apart.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum LookupError {
     /// Nothing has ever been published about this frame. On this stack it is the normal state
@@ -244,10 +236,8 @@ pub struct TfBuffer {
 }
 
 impl TfBuffer {
-    /// Store one transform, replacing whatever was last heard for `child`.
-    ///
-    /// A frame has exactly one parent in TF, so the child is the key. Two publishers claiming the
-    /// same child fight over this slot — which is a broken TF graph, and tf2 behaves the same way.
+    /// Store one transform, replacing whatever was last heard for `child`: a frame has exactly
+    /// one parent in TF, so the child is the key.
     pub fn insert(
         &mut self,
         parent: &str,
@@ -305,11 +295,8 @@ impl TfBuffer {
         Err(LookupError::CycleDetected(frame.to_owned()))
     }
 
-    /// `target <- source`: the source frame expressed in the target's coordinates.
-    ///
-    /// This is what `tf2_ros::Buffer::lookupTransform(target, source, TimePointZero)` returns, and
-    /// equivalently what the C++ node gets by transforming an identity pose in `base_frame` into
-    /// `global_frame`.
+    /// `target <- source`: the source frame expressed in the target's coordinates, what
+    /// `tf2_ros::Buffer::lookupTransform(target, source, TimePointZero)` returns.
     pub fn lookup(&self, target: &str, source: &str) -> Result<Transform, LookupError> {
         if !self.knows(target) {
             return Err(LookupError::UnknownFrame(target.to_owned()));
@@ -330,8 +317,7 @@ impl TfBuffer {
             });
         }
 
-        // (root <- target)^-1 composed with (root <- source) is (target <- source). Going via the
-        // root rather than the lowest common ancestor gives the same answer: the extra links
+        // (root <- target)^-1 composed with (root <- source) is (target <- source): the links
         // above the common ancestor appear once in each chain and cancel.
         Ok(to_target.inverse().then(to_source))
     }
@@ -349,21 +335,18 @@ impl TfBuffer {
 
     /// The height of `base` in `target`, measured through the lidar rather than `base`'s own chain.
     ///
-    /// On this stack `map -> <robot_id>/base_link` is planar: syncai_lio_bridge projects both
-    /// `odom -> base_link` and `map -> odom` onto the ground plane for the 2D nav stack, so the z of
-    /// that chain is 0 on every storey. The one chain that still climbs is Point-LIO's,
-    /// `map -> pointlio_odom -> pointlio_body`, whose body frame is the lidar's built-in IMU.
-    /// Closing it with the URDF's static `base -> lidar_top_imu` (the lidar mount plus the IMU's
-    /// offset inside the lidar; `lidar` below) gives the real base pose:
+    /// `map -> base_link` is planar on this stack (syncai_lio_bridge projects it for the 2D nav
+    /// stack), so its z is 0 on every storey. The one chain that still climbs is Point-LIO's,
+    /// `map -> pointlio_odom -> pointlio_body`, whose body frame is the IMU. Closing it with the
+    /// URDF's static `base -> lidar` (that IMU's link) gives the real base pose:
     ///
     /// ```text
     /// target <- base  =  (target <- body) · (base <- lidar)⁻¹
     /// ```
     ///
-    /// In full 3D, not as "body z minus the mount height": the lidar sits ahead of base_link as
-    /// well as above it, so once the base itself pitches (a stair, a ramp) a constant offset is
-    /// off by that lever arm. Only the z is taken — x / y / yaw stay with the planar chain, which
-    /// is what the nav stack drives by.
+    /// In full 3D, not as "body z minus the mount height": the IMU sits ahead of base_link as
+    /// well as above it, so once the base pitches (a stair, a ramp) a constant offset is off by
+    /// that lever arm. Only the z is taken; x / y / yaw stay with the planar chain.
     pub fn height_through_lidar(
         &self,
         target: &str,
@@ -376,21 +359,20 @@ impl TfBuffer {
         Ok(target_body.then(base_lidar.inverse()).translation[2])
     }
 
-    /// The pose `RobotState` reports: [`Self::pose_of`] `target <- base`, with its z replaced by
+    /// The pose `RobotState` reports: [`Self::pose_of`] `global <- base`, with its z replaced by
     /// [`Self::height_through_lidar`] whenever that chain is there.
     ///
-    /// Only the planar lookup can fail this: it is what `localization_valid` means. A missing lidar
-    /// chain (no Point-LIO yet, a wrong frame name) keeps the planar z and says why, so a pose is
-    /// never withheld for the sake of its height.
-    pub fn robot_pose(
-        &self,
-        target: &str,
-        base: &str,
-        body: &str,
-        lidar: &str,
-    ) -> Result<ReportedPose, LookupError> {
-        let mut pose = self.pose_of(target, base)?;
-        let planar_z_reason = match self.height_through_lidar(target, base, body, lidar) {
+    /// Only the planar lookup can fail this: it is what `localization_valid` means. A missing
+    /// lidar chain keeps the planar z and says why.
+    pub fn robot_pose(&self, frames: &Frames) -> Result<ReportedPose, LookupError> {
+        let Frames {
+            global,
+            base,
+            body,
+            lidar,
+        } = frames;
+        let mut pose = self.pose_of(global, base)?;
+        let planar_z_reason = match self.height_through_lidar(global, base, body, lidar) {
             Ok(z) => {
                 pose.z = z;
                 None
@@ -657,9 +639,18 @@ mod tests {
     // --- the height through the lidar ----------------------------------------------------------
 
     const BASE: &str = "robot/base_link";
-    const LIDAR: &str = "robot/lidar_top";
+    const LIDAR: &str = "robot/lidar_top_imu";
     const LIO_ODOM: &str = "robot/pointlio_odom";
     const BODY: &str = "robot/pointlio_body";
+
+    fn frames() -> Frames {
+        Frames {
+            global: "map".into(),
+            base: BASE.into(),
+            body: BODY.into(),
+            lidar: LIDAR.into(),
+        }
+    }
 
     /// A rotation of `pitch` radians about Y.
     fn pitch_quaternion(pitch: f64) -> Quaternion {
@@ -671,8 +662,8 @@ mod tests {
         }
     }
 
-    /// G23's `base_link -> lidar_top` (syncai_bringup's description/G23.urdf): 0.195 m ahead,
-    /// 0.155 m up, pitched 0.25 rad.
+    /// The G23's lidar mount (`base_link -> lidar_top` in syncai_bringup's description/G23.urdf:
+    /// 0.195 m ahead, 0.155 m up, pitched 0.25 rad), standing in for the IMU's link under it.
     fn lidar_mount() -> Transform {
         Transform {
             translation: [0.195, 0.0, 0.155],
@@ -725,7 +716,7 @@ mod tests {
 
         assert_close(buffer.pose_of("map", BASE).unwrap().z, 0.0);
 
-        let reported = buffer.robot_pose("map", BASE, BODY, LIDAR).unwrap();
+        let reported = buffer.robot_pose(&frames()).unwrap();
         assert_eq!(reported.planar_z_reason, None);
         assert_pose_close(
             reported.pose,
@@ -772,7 +763,7 @@ mod tests {
             .unwrap();
         buffer.insert(BASE, LIDAR, lidar_mount()).unwrap();
 
-        let reported = buffer.robot_pose("map", BASE, BODY, LIDAR).unwrap();
+        let reported = buffer.robot_pose(&frames()).unwrap();
         assert_eq!(
             reported.planar_z_reason,
             Some(LookupError::UnknownFrame(BODY.into()))
@@ -798,7 +789,7 @@ mod tests {
         buffer.links.remove(BASE);
 
         assert_eq!(
-            buffer.robot_pose("map", BASE, BODY, LIDAR),
+            buffer.robot_pose(&frames()),
             Err(LookupError::NotConnected {
                 target: "map".into(),
                 source: BASE.into(),

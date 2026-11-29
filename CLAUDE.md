@@ -1,23 +1,23 @@
 # CLAUDE.md
 
 The ROS 2 package `syncai_robot_state`, written in Rust (`rclrs` 0.8): it aggregates the robot's
-status sources into one `syncai_common/RobotState` at 1 Hz. It is a port of
-`~/Desktop/Projects/SyncAI-Robot-Workspace/src/syncai_robot_state` (C++ / rclcpp), and **its
-external interface must stay identical to the C++ version** (node name `syncai_robot_state`,
-executable `robot_state_node`, parameter names, topics, message types, QoS, the `get_mode` client):
-`syncai_backend` depends on it. There are two deliberate exceptions. The `safety_locked`
-subscription feeding `low_level_mode.safety_state`, which the C++ version lacks because the topic
-itself is Rust-only in syncai_driver_manager. And `localization_status.position.z`, read through
-Point-LIO's body frame and the URDF's link for it, the lidar's IMU (two more frame parameters,
-`body_frame` / `lidar_frame` = `lidar_top_imu`) because the planar `map -> base_link` both versions take x / y / yaw from reports 0
-on every storey. Any further deviation goes in the same README list. When behaviour is in doubt, the C++ version is authoritative; the
-README's "Differences from the C++ version" lists every knowing deviation and must stay complete.
+status sources into one `syncai_common/RobotState` at 1 Hz, and owns the robot's state machine
+(`set_robot_state` / `begin_task` / `end_task`).
+
+**Its external interface is a contract with `syncai_backend`**, which is out of tree: the node name
+`syncai_robot_state`, the executable `robot_state_node`, parameter names, topics, message types,
+QoS, the three services and the `get_mode` client. Widening a field is free; changing or removing
+one is a cross-repository change. The README's "Interfaces" and "The state machine" are the
+reference, and its "Design notes" lists the choices that still constrain an edit.
+
+The node began as a port of a C++ (rclcpp) node that no longer exists. Nothing is checked against
+it any more: when behaviour is in doubt, the README and the tests are authoritative.
 
 Its sibling is SyncAI-Robot-Driver-Manager (also Rust/rclrs), whose layout and conventions this
 repo copies.
 
 **The repo root is the package itself** (`package.xml` and `Cargo.toml` are at the root); the
-Workspace pulls it into `src/syncai_robot_state` with vcstool (replacing the C++ version).
+Workspace pulls it into `src/syncai_robot_state` with vcstool.
 `interface.repos` and `.devcontainer/` are only for developing this repo on its own. There is no
 Makefile or docker-compose.
 
@@ -71,12 +71,12 @@ fakes cannot reach anything real.
 | File | Responsibility |
 | --- | --- |
 | `mod.rs` | Wiring: parameters → publisher → one worker → nine subscriptions + three services + two timers |
-| `parameters.rs` | The eleven load-time parameters (all read-only), and Hz -> period |
-| `state.rs` | The worker payload, sample intake, the three service handlers, the latch tick and `build_state()` |
+| `parameters.rs` | The load-time parameters (all read-only), and Hz -> period |
+| `state.rs` | The worker payload, sample intake, the latch tick and `build_state()` |
 | `subscribers.rs` | The nine subscriptions and their QoS |
-| `services.rs` | `set_robot_state` / `begin_task` / `end_task`, on the same worker |
+| `services.rs` | `set_robot_state` / `begin_task` / `end_task`: the wiring and the handlers, on the same worker |
 | `lifecycle.rs` | **Pure** state machine: the operator's confirmation (a remembered `pose_epoch`), the running task, the latched failure; unit-tested |
-| `mode_poll.rs` | The `get_mode` client poll, its in-flight guard and the mode cache |
+| `mode_poll.rs` | The `get_mode` client poll: one request in flight, its reply collected on a later tick |
 | `tf.rs` | **Pure** TF buffer + lookup replacing `tf2_ros`; no ROS types, all unit-tested |
 | `health.rs` | **Pure** battery latches and the `state` rollup (`derive_status`); unit-tested |
 | `wifi.rs` | **Pure** `WifiStatus` -> `wifi_info` JSON string; unit-tested |
@@ -85,17 +85,17 @@ New logic that can be expressed over plain Rust types goes in `tf.rs` / `health.
 with unit tests; the ROS messages are converted at the subscription boundary so those tests need
 neither a ROS environment nor the robot.
 
-**Threading:** everything runs on ONE rclrs `Worker`, which is why there is no mutex anywhere
-except the small one in `mode_poll.rs` that the `get_mode` response callback reaches from the
-executor's task pool. The C++ needs two callback groups because `tf2_ros::Buffer::transform()`
-blocks; nothing in this port blocks. Do not add a second worker without a blocking callback to
-justify it — it would buy a lock and nothing else.
+**Threading:** everything runs on ONE rclrs `Worker`, which is why there is no mutex anywhere —
+the `get_mode` reply included, which the poll timer collects from the `Promise` its request
+returned. Nothing on the worker blocks: the pose comes from the in-memory TF buffer and the mode
+poll is an asynchronous send. Do not add a second worker without a blocking callback to justify
+it — it would buy a lock and nothing else.
 
 ## rclrs pitfalls (all hit in practice)
 
 - **Params YAML keys do not expand wildcards**: only `/**` or the node's full name match.
-  `/**/syncai_robot_state` is silently ignored and everything falls back to defaults — including a
-  10 Hz publish rate instead of the intended 1 Hz. This package's YAML uses `/**:`.
+  `/**/syncai_robot_state` is silently ignored and everything falls back to the code defaults.
+  This package's YAML uses `/**:`.
 - **Worker = callback group**: callbacks from `node.create_*` all queue on the executor's single
   thread; callbacks from `worker.create_*` run on that worker's own thread. The callback shape is
   `FnMut(&mut Payload, Msg)`.
@@ -106,8 +106,11 @@ justify it — it would buy a lock and nothing else.
   type — use `Arc::<str>::from(s)`.
 - **No SIGINT handler**: Ctrl-C ends the process immediately and `Drop` does not run. A process
   backgrounded with `&` in a non-interactive shell script ignores SIGINT; send SIGTERM to stop it.
-- **No `prune_pending_requests` on a client.** An abandoned service request's callback stays in the
-  request board; `mode_poll.rs` documents what that costs here.
+- **No `prune_pending_requests` on a client.** A service request given up on stays in the
+  client's request board until its reply comes; `mode_poll.rs` documents what that costs here.
+- **A client's `call_then` callback runs on the executor's task pool, not on a worker**, so it
+  can only reach worker state through a lock. `Client::call` returns a `Promise` instead, which a
+  worker callback can `try_recv` on a later tick — how `mode_poll.rs` stays lock-free.
 - **`ros-env` versions**: the package uses `ros-env` 0.2 while rclrs uses 0.3 internally, and their
   message types are incompatible. Do not use rclrs helpers that return message types (e.g.
   `Time::to_ros_msg`); build them yourself from `Time::nsec`.
@@ -126,24 +129,31 @@ justify it — it would buy a lock and nothing else.
   and shadow. Verified to build against it with nothing added to the image.
 - `launch/` and `params/` are installed to share via `[package.metadata.ros] install_to_share` in
   `Cargo.toml`.
+- **Per robot model**: `params/models/<robot_model>.yaml` (g23, m20) holds the six input
+  topics and `lidar_frame`; the launch loads it after `robot_state_params.yaml` (`robot_model` from
+  the INI, g23 when absent) and refuses a missing file or key. An empty topic is not subscribed
+  (`Subscriptions`, `Option<WorkerSubscription>`). All layers are `/**`; README "Parameters".
 
 ## Conventions
 
 - Everything is written in English: code and config comments (Rust, Cargo.toml, Dockerfile,
   devcontainer.json, toml…), log messages, and docs such as README / CLAUDE.md. Log messages carry
   a `[Module]` prefix (e.g. `[RobotStateNode]`, `[ModePoll]`, `[Parameters]`).
+- **Comments say what a later edit could break**, in two or three lines, at the place the
+  constraint bites. History and dates go in the commit message; a fact that spans repos goes in
+  the README, once; the same fact is not restated at each place it applies.
 - Formatting follows the root `rustfmt.toml` (max_width 100); Cargo.toml enables
   `unsafe_code = "forbid"` and `clippy::all`.
 - Commits use Conventional Commits (`.github/prompt/copilot-commit-message-instructions.md`), in
   English.
 - `syncai_common` is another repo that vcstool pulls into the container workspace (it is not in
   this repo); change message definitions in SyncAI-Robot-Interface.
-- **The state machine is a contract with syncai_backend** (2026-11): `begin_task` decides whether
+- **The state machine is a contract with syncai_backend**: `begin_task` decides whether
   a task run starts, `end_task(FAILED)` latches `ERROR` for every task until an operator's
   `set_robot_state`, and the rollup's order (`ERROR` > `UNINITIALIZED` > `RUNNING` > …) is what
   lets a consumer read "confirmed" off `state`. Keep `begin_task` idempotent per task id and
   `end_task` a no-op for an unknown one — the backend's retries rely on both. README, "The state
   machine".
-- Known open questions, inherited from the C++ version: `low_level_mode` carries no freshness
+- Known open questions: `low_level_mode` carries no freshness
   information, and `ERROR` has one cause (a failed task) until syncai_driver_manager reports faults. The
   README's "Known limits" section records why each one is still open.

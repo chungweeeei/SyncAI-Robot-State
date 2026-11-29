@@ -3,21 +3,15 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use super::health::{self, Thresholds};
+use super::tf::Frames;
 
-/// The range a rate parameter may turn into.
-///
-/// Both ends are guards the C++ version does not need and does not have: `duration_cast` saturates
-/// where `Duration::from_secs_f64` panics, and an rclcpp wall timer tolerates a zero period.
-/// `1 / f64::MIN_POSITIVE` is ~4.5e307 seconds — finite, so it passes an `is_finite` check, and far
-/// past what a `Duration` can hold; a subnormal rate divides all the way to infinity.
+/// The range a rate parameter may turn into. Both ends are guards: `Duration::from_secs_f64`
+/// panics on a period it cannot hold, and a zero period is a timer that never stops firing.
 const MIN_PERIOD: Duration = Duration::from_millis(1);
 const MAX_PERIOD: Duration = Duration::from_secs(3600);
 
-/// Hz -> timer period, with the C++ version's clamp.
-///
-/// A non-positive rate would make the timer either fail or fire as fast as the executor allows, so
-/// it is clamped to a slow but harmless 1 Hz rather than trusted. NaN and infinity take the same
-/// path, and the resulting period is then held inside [`MIN_PERIOD`]..=[`MAX_PERIOD`].
+/// Hz -> timer period. A non-positive, NaN or infinite rate is read as 1 Hz rather than trusted,
+/// and the period is held inside [`MIN_PERIOD`]..=[`MAX_PERIOD`].
 #[must_use]
 pub fn period_from_rate(rate_hz: f64) -> Duration {
     let safe_rate = if rate_hz > 0.0 && rate_hz.is_finite() {
@@ -26,195 +20,251 @@ pub fn period_from_rate(rate_hz: f64) -> Duration {
         1.0
     };
 
-    // A positive finite rate divides to a positive number or to +inf (for a subnormal), never to
-    // NaN, and `clamp` maps +inf onto MAX_PERIOD. Clamped BEFORE the conversion: from_secs_f64
-    // panics on a value that overflows a Duration, so clamping the Duration afterwards would be
-    // too late.
+    // Clamped BEFORE the conversion: a subnormal rate divides to +inf, and from_secs_f64 panics
+    // on a value that overflows a Duration.
     let seconds = 1.0 / safe_rate;
     Duration::from_secs_f64(seconds.clamp(MIN_PERIOD.as_secs_f64(), MAX_PERIOD.as_secs_f64()))
 }
 
-/// The effective values the node runs on, after clamping and validation.
-///
-/// Held as plain owned values rather than read through the parameter handles on every tick: they
-/// cannot change (see [`Parameters`]), and the battery thresholds may differ from what was
-/// declared when the supplied pair was rejected.
+/// The effective values the worker's payload reads on every tick. Not read through the parameter
+/// handles: the battery thresholds may differ from what was declared, when the supplied pair was
+/// rejected.
 pub struct Config {
     pub robot_id: String,
-    /// Stamped into `RobotState.map`: the loaded map's bare name, from the INI's `[map] name` by
-    /// way of the launch file (empty when the robot has no map), verbatim into the REST payload.
+    /// The loaded map's bare name, from the INI's `[map] name` by way of the launch file; empty
+    /// when the robot has no map.
     pub map: String,
-    /// TF frame names are not namespaced by ROS; the launch file prefixes `base_frame`,
-    /// `body_frame` and `lidar_frame` with `<robot_id>/` and leaves `global_frame` as plain `map`.
-    pub global_frame: String,
-    pub base_frame: String,
-    /// Point-LIO's body frame, which is the lidar's built-in IMU: the one chain whose z still
-    /// climbs (see `TfBuffer::height_through_lidar`).
-    pub body_frame: String,
-    /// The URDF's link for that IMU (`lidar_top_imu`), whose static `base_frame -> lidar_frame`
-    /// closes the body chain back onto the base.
-    pub lidar_frame: String,
-    pub transform_tolerance: f64,
-    pub publish_period: Duration,
-    pub mode_poll_period: Duration,
+    pub frames: Frames,
     pub battery_thresholds: Thresholds,
 }
 
-/// The node's parameters, all of them load-time only.
+/// What is read once, to wire the node up: where to subscribe and how often the timers fire.
+pub struct Wiring {
+    pub topics: Topics,
+    pub publish_period: Duration,
+    pub mode_poll_period: Duration,
+}
+
+/// The input topics, set per robot model in params/models/<robot_model>.yaml. A relative name
+/// resolves under the node's `<robot_id>` namespace. An empty name is not subscribed, and the
+/// RobotState fields it feeds stay at their defaults.
+pub struct Topics {
+    pub odom: String,
+    pub battery_state: String,
+    pub wifi_status: String,
+    pub motor_states: String,
+    pub mode: String,
+    pub safety_locked: String,
+}
+
+/// The node's parameters, all load-time only and declared `read_only()`: each is read once, in
+/// [`Parameters::declare`], so a `ros2 param set` is rejected rather than silently ignored.
 ///
-/// **Difference from the C++ version:** these are declared `read_only()`. The C++ node reads every
-/// parameter once in `initParameters()` and has no `add_on_set_parameters_callback`, so
-/// `ros2 param set` there appears to succeed and silently changes nothing. Declaring them
-/// read-only makes that same fact visible: the set is rejected instead of ignored. Values still
-/// come from the params file and the launch file's overrides, which are applied at declaration
-/// time, before the parameter is locked.
-///
-/// The handles are kept for the node's lifetime because a parameter is undeclared when its handle
-/// drops.
+/// Only the handles are held: a parameter is undeclared when its handle drops.
 pub struct Parameters {
-    _robot_id: ReadOnlyParameter<Arc<str>>,
-    _map: ReadOnlyParameter<Arc<str>>,
-    _global_frame: ReadOnlyParameter<Arc<str>>,
-    _base_frame: ReadOnlyParameter<Arc<str>>,
-    _body_frame: ReadOnlyParameter<Arc<str>>,
-    _lidar_frame: ReadOnlyParameter<Arc<str>>,
-    _transform_tolerance: ReadOnlyParameter<f64>,
-    _publish_rate: ReadOnlyParameter<f64>,
-    _mode_poll_rate: ReadOnlyParameter<f64>,
-    _low_battery_warn_percentage: ReadOnlyParameter<f64>,
-    _low_battery_clear_percentage: ReadOnlyParameter<f64>,
+    _text: Vec<ReadOnlyParameter<Arc<str>>>,
+    _number: Vec<ReadOnlyParameter<f64>>,
+}
+
+/// Declares one read-only parameter at a time: keeps its handle, hands back its value.
+struct Declarer<'a> {
+    node: &'a Node,
+    text: Vec<ReadOnlyParameter<Arc<str>>>,
+    number: Vec<ReadOnlyParameter<f64>>,
+}
+
+impl Declarer<'_> {
+    fn text(
+        &mut self,
+        name: &str,
+        default: &str,
+        description: &str,
+    ) -> Result<String, DeclarationError> {
+        let parameter = self
+            .node
+            .declare_parameter(name)
+            // Turbofished: nothing downstream pins the element type, so a bare
+            // Arc::from leaves the parameter as ReadOnlyParameter<Arc<_>>
+            .default(Arc::<str>::from(default))
+            .description(description)
+            .read_only()?;
+        let value = parameter.get().to_string();
+        self.text.push(parameter);
+        Ok(value)
+    }
+
+    fn number(
+        &mut self,
+        name: &str,
+        default: f64,
+        description: &str,
+    ) -> Result<f64, DeclarationError> {
+        let parameter = self
+            .node
+            .declare_parameter(name)
+            .default(default)
+            .description(description)
+            .read_only()?;
+        let value = parameter.get();
+        self.number.push(parameter);
+        Ok(value)
+    }
+
+    /// An input topic (see [`Topics`]). The defaults are the G23's names.
+    fn topic(&mut self, name: &str, default: &str, from: &str) -> Result<String, DeclarationError> {
+        self.text(
+            name,
+            default,
+            &format!("{from} topic; relative = under <robot_id>, empty = not subscribed"),
+        )
+    }
 }
 
 impl Parameters {
-    pub fn declare(node: &Node) -> Result<(Self, Config), DeclarationError> {
-        let text = |name: &str, default: &str, description: &str| {
-            node.declare_parameter(name)
-                // Turbofished: nothing downstream pins the element type, so a bare
-                // Arc::from leaves the parameter as ReadOnlyParameter<Arc<_>>
-                .default(Arc::<str>::from(default))
-                .description(description)
-                .read_only()
-        };
-        let number = |name: &str, default: f64, description: &str| {
-            node.declare_parameter(name)
-                .default(default)
-                .description(description)
-                .read_only()
+    pub fn declare(node: &Node) -> Result<(Self, Config, Wiring), DeclarationError> {
+        let mut declare = Declarer {
+            node,
+            text: Vec::new(),
+            number: Vec::new(),
         };
 
-        let robot_id = text("robot_id", "", "stamped into RobotState.robot_id")?;
-        let map = text(
+        let robot_id = declare.text("robot_id", "", "stamped into RobotState.robot_id")?;
+        let map = declare.text(
             "map",
             "",
-            "stamped into RobotState.map; usually a map YAML path",
+            "stamped into RobotState.map; the loaded map's bare name",
         )?;
-        let global_frame = text("global_frame", "map", "TF frame the pose is reported in")?;
-        let base_frame = text(
+        let global_frame =
+            declare.text("global_frame", "map", "TF frame the pose is reported in")?;
+        let base_frame = declare.text(
             "base_frame",
             "base_link",
             "TF frame of the robot; the launch file prefixes it with <robot_id>/",
         )?;
-        // Not in the C++ version: the height through the lidar is a widening (see the README).
-        let body_frame = text(
+        let body_frame = declare.text(
             "body_frame",
             "pointlio_body",
             "Point-LIO body (= the lidar's IMU) TF frame the robot's height is read through; the \
              launch file prefixes it with <robot_id>/",
         )?;
-        let lidar_frame = text(
+        let lidar_frame = declare.text(
             "lidar_frame",
             "lidar_top_imu",
             "URDF link of the lidar's IMU that ties body_frame back to base_frame; the launch file \
              prefixes it with <robot_id>/",
         )?;
-        let transform_tolerance = number(
-            "transform_tolerance",
-            0.1,
-            "TF lookup tolerance, in seconds",
-        )?;
-        // 10.0 is the C++ code default, and the shipped params file overrides it with 1.0 — so a
-        // launched node runs at 1 Hz despite this number and despite every "10 Hz" in the docs.
-        let publish_rate = number("publish_rate", 10.0, "robot_state publish rate, in Hz")?;
-        // Deliberately decoupled from publish_rate rather than tied to it: every get_mode call
-        // makes sys_manager spawn `byobu has-session` subprocesses, and the mode only changes over
-        // a tens-of-seconds switch. Raising publish_rate must not drag this up with it.
-        let mode_poll_rate = number("mode_poll_rate", 1.0, "get_mode poll rate, in Hz")?;
-        let low_battery_warn_percentage = number(
+        let publish_rate =
+            declare.number("publish_rate", 1.0, "robot_state publish rate, in Hz")?;
+        // Not tied to publish_rate: each poll costs sys_manager subprocesses (mode_poll.rs).
+        let mode_poll_rate = declare.number("mode_poll_rate", 1.0, "get_mode poll rate, in Hz")?;
+        let low_battery_warn_percentage = declare.number(
             "low_battery_warn_percentage",
             health::DEFAULT_WARN_PERCENTAGE,
             "latch state=WARNING below this battery percentage (0-100)",
         )?;
-        let low_battery_clear_percentage = number(
+        let low_battery_clear_percentage = declare.number(
             "low_battery_clear_percentage",
             health::DEFAULT_CLEAR_PERCENTAGE,
             "release the WARNING latch above this battery percentage (0-100)",
         )?;
+        let topics = Topics {
+            odom: declare.topic("odom_topic", "odom", "nav_msgs/Odometry (forward speed)")?,
+            battery_state: declare.topic(
+                "battery_state_topic",
+                "battery_state",
+                "sensor_msgs/BatteryState",
+            )?,
+            wifi_status: declare.topic(
+                "wifi_status_topic",
+                "wifi_status",
+                "syncai_common/WifiStatus",
+            )?,
+            motor_states: declare.topic(
+                "motor_states_topic",
+                "motor_states_low_rate",
+                "syncai_common/MotorStates",
+            )?,
+            mode: declare.topic(
+                "mode_topic",
+                "mode",
+                "std_msgs/Int32MultiArray (gait controller state)",
+            )?,
+            safety_locked: declare.topic(
+                "safety_locked_topic",
+                "safety_locked",
+                "std_msgs/Bool (safety lock, latched)",
+            )?,
+        };
 
-        let battery_thresholds = Thresholds::new(
-            low_battery_warn_percentage.get(),
-            low_battery_clear_percentage.get(),
-        )
-        .unwrap_or_else(|invalid| {
-            let fallback = Thresholds::default();
-            log_error!(
-                node.logger(),
-                "[Parameters] {invalid}; falling back to {:.1}/{:.1}",
-                fallback.warn(),
-                fallback.clear(),
-            );
-            fallback
-        });
+        let battery_thresholds =
+            Thresholds::new(low_battery_warn_percentage, low_battery_clear_percentage)
+                .unwrap_or_else(|invalid| {
+                    let fallback = Thresholds::default();
+                    log_error!(
+                        node.logger(),
+                        "[Parameters] {invalid}; falling back to {:.1}/{:.1}",
+                        fallback.warn(),
+                        fallback.clear(),
+                    );
+                    fallback
+                });
 
         let config = Config {
-            robot_id: robot_id.get().to_string(),
-            map: map.get().to_string(),
-            global_frame: global_frame.get().to_string(),
-            base_frame: base_frame.get().to_string(),
-            body_frame: body_frame.get().to_string(),
-            lidar_frame: lidar_frame.get().to_string(),
-            transform_tolerance: transform_tolerance.get(),
-            publish_period: period_from_rate(publish_rate.get()),
-            mode_poll_period: period_from_rate(mode_poll_rate.get()),
+            robot_id,
+            map,
+            frames: Frames {
+                global: global_frame,
+                base: base_frame,
+                body: body_frame,
+                lidar: lidar_frame,
+            },
             battery_thresholds,
+        };
+        let wiring = Wiring {
+            topics,
+            publish_period: period_from_rate(publish_rate),
+            mode_poll_period: period_from_rate(mode_poll_rate),
         };
 
         log_info!(
             node.logger(),
-            "[Parameters] robot_id: '{}', map: '{}', TF {} -> {} (tolerance {:.2} s), height \
-             through {} / {}",
+            "[Parameters] robot_id: '{}', map: '{}', TF {} -> {}, height through {} / {}",
             config.robot_id,
             config.map,
-            config.global_frame,
-            config.base_frame,
-            config.transform_tolerance,
-            config.body_frame,
-            config.lidar_frame,
+            config.frames.global,
+            config.frames.base,
+            config.frames.body,
+            config.frames.lidar,
         );
         log_info!(
             node.logger(),
             "[Parameters] publish every {:?}, get_mode poll every {:?}, \
              low battery: warn below {:.1}%, clear above {:.1}%",
-            config.publish_period,
-            config.mode_poll_period,
+            wiring.publish_period,
+            wiring.mode_poll_period,
             config.battery_thresholds.warn(),
             config.battery_thresholds.clear(),
+        );
+        // A topic left empty is logged by Subscriptions::create as skipped
+        log_info!(
+            node.logger(),
+            "[Parameters] topics: odom '{}', battery_state '{}', wifi_status '{}', \
+             motor_states '{}', mode '{}', safety_locked '{}'",
+            wiring.topics.odom,
+            wiring.topics.battery_state,
+            wiring.topics.wifi_status,
+            wiring.topics.motor_states,
+            wiring.topics.mode,
+            wiring.topics.safety_locked,
         );
 
         Ok((
             Self {
-                _robot_id: robot_id,
-                _map: map,
-                _global_frame: global_frame,
-                _base_frame: base_frame,
-                _body_frame: body_frame,
-                _lidar_frame: lidar_frame,
-                _transform_tolerance: transform_tolerance,
-                _publish_rate: publish_rate,
-                _mode_poll_rate: mode_poll_rate,
-                _low_battery_warn_percentage: low_battery_warn_percentage,
-                _low_battery_clear_percentage: low_battery_clear_percentage,
+                _text: declare.text,
+                _number: declare.number,
             },
             config,
+            wiring,
         ))
     }
 }
