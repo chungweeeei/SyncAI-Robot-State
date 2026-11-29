@@ -139,6 +139,9 @@ it — it would buy a lock and nothing else.
 - Everything is written in English: code and config comments (Rust, Cargo.toml, Dockerfile,
   devcontainer.json, toml…), log messages, and docs such as README / CLAUDE.md. Log messages carry
   a `[Module]` prefix (e.g. `[RobotStateNode]`, `[ModePoll]`, `[Parameters]`).
+- **Comments say what a later edit could break**, in two or three lines, at the place the
+  constraint bites. History and dates go in the commit message; a fact that spans repos goes in
+  the README, once; the same fact is not restated at each place it applies.
 - Formatting follows the root `rustfmt.toml` (max_width 100); Cargo.toml enables
   `unsafe_code = "forbid"` and `clippy::all`.
 - Commits use Conventional Commits (`.github/prompt/copilot-commit-message-instructions.md`), in
