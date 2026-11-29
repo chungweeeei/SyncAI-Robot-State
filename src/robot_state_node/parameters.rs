@@ -124,7 +124,7 @@ impl Parameters {
         let map = text(
             "map",
             "",
-            "stamped into RobotState.map; usually a map YAML path",
+            "stamped into RobotState.map; the loaded map's bare name",
         )?;
         let global_frame = text("global_frame", "map", "TF frame the pose is reported in")?;
         let base_frame = text(

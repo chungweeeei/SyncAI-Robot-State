@@ -24,7 +24,7 @@
 //! That last point has a consequence the C++ version shares and does not state: once
 //! `map -> base_link` has been seen ONCE, `localization_valid` stays true forever, even if the
 //! localizer dies and the pose freezes. `transform_tolerance` does not catch it in either version
-//! — see the note on that parameter in `parameters.rs`.
+//! — see the note on that parameter in `params/robot_state_params.yaml`.
 
 use std::collections::HashMap;
 use std::fmt;
@@ -657,7 +657,7 @@ mod tests {
     // --- the height through the lidar ----------------------------------------------------------
 
     const BASE: &str = "robot/base_link";
-    const LIDAR: &str = "robot/lidar_top";
+    const LIDAR: &str = "robot/lidar_top_imu";
     const LIO_ODOM: &str = "robot/pointlio_odom";
     const BODY: &str = "robot/pointlio_body";
 
@@ -671,8 +671,8 @@ mod tests {
         }
     }
 
-    /// G23's `base_link -> lidar_top` (syncai_bringup's description/G23.urdf): 0.195 m ahead,
-    /// 0.155 m up, pitched 0.25 rad.
+    /// The G23's lidar mount (`base_link -> lidar_top` in syncai_bringup's description/G23.urdf:
+    /// 0.195 m ahead, 0.155 m up, pitched 0.25 rad), standing in for the IMU's link under it.
     fn lidar_mount() -> Transform {
         Transform {
             translation: [0.195, 0.0, 0.155],

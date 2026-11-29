@@ -4,13 +4,12 @@
 # Bare /** key, as the shared file: rclrs does not expand /**/syncai_robot_state.
 /**:
   ros__parameters:
-    # Same relative names as the G23's for now (robot01, 2026-11-24):
-    #   odom          syncai_lio_bridge, once it runs on the M20
-    #   battery_state NO publisher: syncai_driver_manager's m20 protocol publishes none; the
-    #                 vendor's /BATTERY_DATA is drdds/msg/BatteryData, which this node does not read
-    #   wifi_status   syncai_sys_manager, published
+    # Same relative names as the G23's:
+    #   odom          syncai_lio_bridge
+    #   battery_state syncai_driver_manager, re-published from the vendor's /BATTERY_DATA
+    #   wifi_status   syncai_sys_manager
     #   motor_states  NO publisher: the vendor's /JOINTS_DATA_10HZ is drdds/msg/JointsData
-    #   safety_locked syncai_driver_manager, published
+    #   safety_locked syncai_driver_manager
     # A topic with no publisher leaves its RobotState fields at their defaults; a source that
     # republishes the vendor's data in these types is a change of name here only.
     odom_topic: "odom"

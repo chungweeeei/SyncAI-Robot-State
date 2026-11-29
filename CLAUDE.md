@@ -71,7 +71,7 @@ fakes cannot reach anything real.
 | File | Responsibility |
 | --- | --- |
 | `mod.rs` | Wiring: parameters → publisher → one worker → nine subscriptions + three services + two timers |
-| `parameters.rs` | The eleven load-time parameters (all read-only), and Hz -> period |
+| `parameters.rs` | The load-time parameters (all read-only), and Hz -> period |
 | `state.rs` | The worker payload, sample intake, the three service handlers, the latch tick and `build_state()` |
 | `subscribers.rs` | The nine subscriptions and their QoS |
 | `services.rs` | `set_robot_state` / `begin_task` / `end_task`, on the same worker |

@@ -23,7 +23,7 @@ use subscribers::Subscriptions;
 /// on the relative topic `robot_state` (so it lands on `<robot_id>/robot_state`) — and, since
 /// 2026-11, owns the robot's state machine and answers whether a task may start.
 ///
-/// One publisher, one timer, three services, and syncai_backend as the only consumer and caller
+/// One publisher, two timers, three services, and syncai_backend as the only consumer and caller
 /// — which is out of tree since 2026-09, so the topic and the services are a cross-repository
 /// contract: widening a field is free, changing or removing one is not.
 ///

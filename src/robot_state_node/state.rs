@@ -34,8 +34,8 @@ const SAMPLE_LOG_THROTTLE: Duration = Duration::from_secs(5);
 /// Everything the node holds: the latest sample of each input, the TF tree, the two battery
 /// latches, the state machine, and the handles needed to publish.
 ///
-/// Until 2026-11 the node held no state beyond the latest sample and one latch, and only ever
-/// reported. It now also owns [`Lifecycle`] — the operator's confirmation of the position, the
+/// Until 2026-11 the node held no state beyond the latest samples and the battery latches, and
+/// only ever reported. It now also owns [`Lifecycle`] — the operator's confirmation of the position, the
 /// running task, a latched failure — and answers whether a task may start. That is the one place
 /// it decides anything; `low_level_mode` is still carried through untouched, two integers and a
 /// bool, no verdict, no freshness field.

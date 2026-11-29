@@ -43,7 +43,7 @@ One node that aggregates the robot's scattered status sources into a single
     syncai_backend ──set_robot_state────────►  syncai_robot_state   (the operator's Confirm control)
 ```
 
-One publisher, one timer, three services, and syncai_backend as the only consumer and caller —
+One publisher, two timers, three services, and syncai_backend as the only consumer and caller —
 which has been out of tree since 2026-09, so the topic and the services are a cross-repository
 contract: widening a field is free, changing or removing one is not.
 
@@ -130,9 +130,9 @@ after `robot_state_params.yaml`, all three layers under `/**`, so a later one wi
 model's file sets the six topics and `lidar_frame` (unprefixed; the launch adds `<robot_id>/`), and
 the launch **refuses** a model with no file or one that leaves one of them out: the code defaults
 are the G23's. `g23.yaml` holds the names hard-coded until then. `m20.yaml` (DEEP Robotics Lynx M20)
-keeps the same names — on robot01 only `wifi_status`, `safety_locked` (and `odom`, once
-`syncai_lio_bridge` runs) have a publisher; the vendor's battery and joint data are drdds types this
-node does not read — leaves `mode_topic` empty (the vendor's gait state is `drdds/MotionState`, only
+keeps the same names — `motor_states_low_rate` has no publisher there (the vendor's joint data is a
+drdds type this node does not read; `battery_state` is `syncai_driver_manager`'s re-publication of
+the vendor's `/BATTERY_DATA`) — leaves `mode_topic` empty (the vendor's gait state is `drdds/MotionState`, only
 in the integrator's drdds), and sets `lidar_frame: lidar_link`, the vendor's merged-cloud frame at
 `base_link`'s origin, 0.0435 m below the M20's IMU that Point-LIO's body is: the reported height is
 that much off, `imu` is the exact link. A new model's file needs a colcon build.
@@ -362,7 +362,7 @@ best-effort.
 │   ├── main.rs
 │   └── robot_state_node/
 │       ├── mod.rs          # wiring: parameters → publisher → one worker → subscriptions + timers
-│       ├── parameters.rs   # the eleven load-time parameters, and Hz -> period
+│       ├── parameters.rs   # the load-time parameters, and Hz -> period
 │       ├── state.rs        # the worker payload, sample intake, the service handlers, and the build-and-publish tick
 │       ├── subscribers.rs  # the nine subscriptions and their QoS
 │       ├── services.rs     # set_robot_state / begin_task / end_task, on the same worker
