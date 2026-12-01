@@ -14,7 +14,9 @@ use ros_env::syncai_common::srv::{
 };
 
 use super::health::Status;
-use super::lifecycle::{BeginRefusal, Begun, Ended, Outcome, Released, Target};
+use super::lifecycle::{
+    BeginRefusal, Begun, Ended, FaultSource, Outcome, Released, SwitchRefusal, Target,
+};
 use super::state::{RobotStateData, status_code};
 
 pub struct Services {
@@ -88,15 +90,18 @@ impl RobotStateData {
                 let status = self.status();
                 log_warn!(
                     &self.logger,
-                    "[RobotStateNode] set_robot_state(IDLE) refused: {why:?} (localization: \
-                     {:?}); the state stays {}",
+                    "[RobotStateNode] set_robot_state({target:?}) refused: {why:?} \
+                     (localization: {:?}); the state stays {}",
                     self.lifecycle.localization(),
                     status.name(),
                 );
                 SetRobotState_Response {
                     success: false,
-                    code: SetRobotState_Response::NOT_CONVERGED,
-                    message: why.sentence().to_owned(),
+                    code: match &why {
+                        SwitchRefusal::NotConverged(_) => SetRobotState_Response::NOT_CONVERGED,
+                        SwitchRefusal::FaultActive(_) => SetRobotState_Response::FAULT_ACTIVE,
+                    },
+                    message: why.sentence(),
                     state: status_code(status),
                 }
             }
@@ -119,17 +124,27 @@ impl RobotStateData {
                 status.name(),
             ),
         }
-        if let Some(fault) = &released.fault {
-            log_info!(
+        match released
+            .fault
+            .as_ref()
+            .map(|fault| (&fault.source, &fault.reason))
+        {
+            Some((FaultSource::Task { task_id }, reason)) => log_info!(
                 &self.logger,
-                "[RobotStateNode] error released by the operator (task '{}' had failed: {})",
-                fault.task_id,
-                if fault.reason.is_empty() {
+                "[RobotStateNode] error released by the operator (task '{task_id}' had failed: \
+                 {})",
+                if reason.is_empty() {
                     "no reason given"
                 } else {
-                    &fault.reason
+                    reason.as_str()
                 },
-            );
+            ),
+            Some((FaultSource::Driver, reason)) => log_info!(
+                &self.logger,
+                "[RobotStateNode] error released by the operator (the robot's controller had \
+                 reported: {reason})",
+            ),
+            None => {}
         }
         if let Some(task) = &released.task {
             // A run whose end_task never came, or a switch under a live task that the backend
@@ -180,6 +195,11 @@ impl RobotStateData {
             }
             Err(refusal) => {
                 let (code, message) = match &refusal {
+                    BeginRefusal::ErrorLatched(fault) if fault.source == FaultSource::Driver => (
+                        BeginTask_Response::ERROR_LATCHED,
+                        "The robot refused the task: it reported a fault and the error has not \
+                         been released.",
+                    ),
                     BeginRefusal::ErrorLatched(_) => (
                         BeginTask_Response::ERROR_LATCHED,
                         "The robot refused the task: an earlier task failed and the error has \

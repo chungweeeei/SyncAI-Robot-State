@@ -38,6 +38,7 @@ MODEL_KEYS = (
     "motor_states_topic",
     "mode_topic",
     "safety_locked_topic",
+    "driver_status_topic",
     "lidar_frame",
 )
 

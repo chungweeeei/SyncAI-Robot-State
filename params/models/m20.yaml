@@ -7,10 +7,13 @@
     #   battery_state syncai_driver_manager, re-published from the vendor's /BATTERY_DATA
     #   wifi_status   syncai_sys_manager
     #   safety_locked syncai_driver_manager
+    #   driver_status syncai_driver_manager, the M20's own motion state, emergency stops and
+    #                 fault codes; an emergency stop or a protection fault latches ERROR
     odom_topic: "odom"
     battery_state_topic: "battery_state"
     wifi_status_topic: "wifi_status"
     safety_locked_topic: "safety_locked"
+    driver_status_topic: "driver_status"
 
     # The G23's name, subscribed for whatever publishes it on the M20: syncai_driver_manager's m20
     # protocol does not today (the vendor's /JOINTS_DATA_10HZ is drdds/msg/JointsData), so
