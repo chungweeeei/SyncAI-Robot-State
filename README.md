@@ -122,10 +122,10 @@ after `robot_state_params.yaml`, all three layers under `/**`, so a later one wi
 model's file sets the six topics and `lidar_frame` (unprefixed; the launch adds `<robot_id>/`), and
 the launch **refuses** a model with no file or one that leaves one of them out: the code defaults
 are the G23's. `g23.yaml` holds those names. `m20.yaml` (DEEP Robotics Lynx M20)
-keeps the names that have a publisher there (`battery_state` is `syncai_driver_manager`'s
-re-publication of the vendor's `/BATTERY_DATA`), leaves `motor_states_topic` and `mode_topic` empty
-(the vendor's joint data and gait state are drdds types this node does not read, the latter only
-in the integrator's drdds), and sets `lidar_frame: imu`, the vendor's body IMU that Point-LIO's
+keeps the G23's names (`battery_state` is `syncai_driver_manager`'s re-publication of the vendor's
+`/BATTERY_DATA`; `motor_states_low_rate` has no publisher there yet — the vendor's joint data is a
+drdds type this node does not read — so `motor_status` stays empty until one exists), leaves
+`mode_topic` empty (the vendor's gait state is a drdds type only in the integrator's drdds), and sets `lidar_frame: imu`, the vendor's body IMU that Point-LIO's
 body frame is there and the link `syncai_lio_bridge` closes on too — not `lidar_link`, the
 merged cloud's frame at `base_link`'s origin, through which the height reads 0.0435 m high. A new
 model's file needs a colcon build.
