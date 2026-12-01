@@ -55,6 +55,7 @@ pub struct Topics {
     pub motor_states: String,
     pub mode: String,
     pub safety_locked: String,
+    pub driver_status: String,
 }
 
 /// The node's parameters, all load-time only and declared `read_only()`: each is read once, in
@@ -193,6 +194,12 @@ impl Parameters {
                 "safety_locked_topic",
                 "safety_locked",
                 "std_msgs/Bool (safety lock, latched)",
+            )?,
+            // Empty by default: a G23's driver_manager does not publish it
+            driver_status: declare.topic(
+                "driver_status_topic",
+                "",
+                "syncai_common/DriverStatus (the controller's own faults, latched)",
             )?,
         };
 

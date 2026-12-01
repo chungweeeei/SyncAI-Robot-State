@@ -9,6 +9,7 @@
     motor_states_topic: "motor_states_low_rate"     # syncai_driver_manager, 20 Hz
     mode_topic: "mode"                              # syncai_driver_manager
     safety_locked_topic: "safety_locked"            # syncai_driver_manager
+    driver_status_topic: ""                         # not published for a G23
 
     # The URDF link that closes the height chain: Point-LIO's body frame is the MID360's IMU,
     # which syncai_bringup's G23.urdf has as lidar_top_imu, not the lidar's own lidar_top.

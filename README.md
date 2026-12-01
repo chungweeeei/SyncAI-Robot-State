@@ -29,6 +29,7 @@ One node that aggregates the robot's scattered status sources into a single
     motor_states_low_rate (20 Hz) ───────┤                                                   │
     mode          (Int32MultiArray) ─────┤                                                   │
     safety_locked (Bool, latched) ───────┤                                                   ▼
+    driver_status (latched, M20)  ───────┤   (syncai_driver_manager: e-stops, fault codes)
     get_mode      (service, polled) ─────┤                                    GET /api/v1/robot/state
     localization_status (latched) ───────┘   (syncai_localizer: map, converged, pose_epoch)
 
@@ -63,6 +64,7 @@ name (`<robot_id>/base_link`) instead.
 | Subscribe | `motor_states_topic`: `motor_states_low_rate` | `syncai_common/MotorStates` | SensorData. driver_manager's 20 Hz copy of `motor_states` (~200 Hz): only the latest sample is used |
 | Subscribe | `mode_topic`: `mode` | `std_msgs/Int32MultiArray` | RELIABLE, VOLATILE, KeepLast(10) |
 | Subscribe | `safety_locked_topic`: `safety_locked` | `std_msgs/Bool` | RELIABLE, TRANSIENT_LOCAL, KeepLast(1) |
+| Subscribe | `driver_status_topic`: `""` (M20: `driver_status`) | `syncai_common/DriverStatus` | RELIABLE, TRANSIENT_LOCAL, KeepLast(1). The robot's own controller: emergency stops and fault codes, on a change only. An emergency stop or a `PROTECTION` fault latches `ERROR` |
 | Subscribe | `localization_status` | `syncai_common/LocalizationStatus` | RELIABLE, TRANSIENT_LOCAL, KeepLast(1). The localizer's facts, published on a change only |
 | Subscribe | `/tf`, `/tf_static` | `tf2_msgs/TFMessage` | KeepLast(100), reliable; `/tf_static` also TRANSIENT_LOCAL |
 | Service | `set_robot_state` | `syncai_common/SetRobotState` | The operator's switch: confirm / withdraw the position, release an error |
@@ -78,7 +80,7 @@ fields it feeds stay at their defaults, as they do while a publisher is missing.
 is fixed in code whatever the name. `localization_status` is not one of them: it is the
 localizer's, in this stack on every model, and keeps its fixed relative name.
 
-`mode`, `safety_locked` and `localization_status` are **the only RELIABLE subscriptions in this
+`mode`, `safety_locked`, `driver_status` and `localization_status` are **the only RELIABLE subscriptions in this
 node**, mirroring their publishers (`syncai_driver_manager`, and `syncai_localizer` for the last): both topics are edge-triggered rather than periodic, so a
 dropped sample is not made good by the next one. The flip side is that a publisher relaxed to
 best-effort would stop matching these subscriptions **silently** — check with
@@ -111,6 +113,7 @@ RELIABLE subscriber, so subscribing with the default rclcpp/rclpy QoS receives n
 | `body_frame` | `pointlio_body` | `<robot_id>/pointlio_body` |
 | `lidar_frame` | `lidar_top_imu` | `<robot_id>/` + the model file's value (G23 `lidar_top_imu`, M20 `imu`) |
 | `odom_topic` … `safety_locked_topic` | the G23's names (table above) | — (the model file) |
+| `driver_status_topic` | `""` (not subscribed) | — (the model file: the M20's `driver_status`) |
 | `publish_rate` | `1.0` Hz | — (params file only) |
 | `mode_poll_rate` | `1.0` Hz | — (params file only) |
 | `low_battery_warn_percentage` | `20.0` % | — (params file only) |
@@ -152,13 +155,14 @@ start ──► UNINITIALIZED ──set_robot_state(IDLE), needs converged──
 IDLE ──begin_task accepted──► RUNNING ──end_task(COMPLETED / CANCELED)──► IDLE
 RUNNING ──end_task(FAILED)──► ERROR ──set_robot_state──► IDLE or UNINITIALIZED
 IDLE ──another pose_epoch / set_robot_state(UNINITIALIZED)──► UNINITIALIZED
+any ──driver_status: an emergency stop / a PROTECTION fault──► ERROR
 ```
 
 All six `RobotStatus` values are emitted, most-severe-first (`health::derive_status`):
 
 | `state` | Condition |
 |---|---|
-| `ERROR` | a task ended `FAILED` (`end_task`). **Latched**: only `set_robot_state` releases it. Refuses **every** task |
+| `ERROR` | a task ended `FAILED` (`end_task`), or the robot's own controller reported an emergency stop or a `PROTECTION` fault (`driver_status`). **Latched**: only `set_robot_state` releases it. Refuses **every** task |
 | `UNINITIALIZED` | no operator has confirmed the localizer's current estimate, or there is no `map → base_link` to report. Refuses a task with a MOVE / PATROL / CHARGE step |
 | `RUNNING` | a task `begin_task` accepted and `end_task` has not closed. One at a time |
 | `CHARGING` | latched: engaged by a `battery_state` reading `POWER_SUPPLY_STATUS_CHARGING`, released only by one reading `DISCHARGING` |
@@ -206,7 +210,8 @@ unconfirmed is unconfirmed afterwards.
 
 **`set_robot_state`** is the only way into "confirmed" and the only way out of `ERROR`. `IDLE` is
 refused `NOT_CONVERGED` without a converged estimate (no localizer heard from — every moment of
-the mapping session — no map, or a guess that has not landed), and a refusal releases nothing.
+the mapping session — no map, or a guess that has not landed), and either target `FAULT_ACTIVE`
+while the robot's controller still reports what latched `ERROR`; a refusal releases nothing.
 Either target also drops a task still counted as running. That is the recovery for a workflow
 terminated from outside, whose `end_task` never comes, and it is why this service does **not**
 refuse while a task runs: the backend does, from its own job list.
@@ -217,10 +222,28 @@ bring the localizer up afresh beside it — and the safe one for a crash: it can
 confirmation, never invent one. The mapping session runs no localizer, so the robot is
 `UNINITIALIZED` for the whole run and still takes a task that needs no position.
 
-**ERROR is meant to have more than one cause.** Today the one cause is a failed task. A fault
-reported by `syncai_driver_manager` is to be the second; it has no such signal yet. When it does,
-`Fault` gains a source, the node a subscription and one call — the latch, the refusals and the
-release do not change.
+**ERROR has two causes**, and `Fault` says which (`FaultSource`). The second is the robot's own
+controller, read off `syncai_driver_manager`'s latched `driver_status` (the M20's today): a soft
+or hard emergency stop, or a fault code of `PROTECTION` severity. The driver reports facts and
+this node judges, as with the localizer.
+
+- **The latch outlives the report.** An M20 leaves its soft emergency stop for idle by itself
+  after 3 s; the robot is then lying on the floor with nothing saying why, so `ERROR` stays until
+  an operator releases it.
+- **It cannot be released while it is still reported** (`FAULT_ACTIVE`), for either target: the
+  next task would start on a robot in an emergency stop. A robot that went quiet
+  (`link_alive: false`) is judged on its last word.
+- **`state_message` carries the code**: `The robot reported a fault: soft emergency stop; 0x8211
+  CPU Usage Overload Protection. …`. The stop and the code that explains it arrive in separate
+  reports, so everything reported while latched is added to the one reason.
+- **A driver fault takes the message over a failed task's**, in either order: the task failed of
+  it. A task running when it latches stays counted until its own `end_task`.
+- **A `WARNING`-severity code latches nothing.** It is shown in `state_message` while the robot
+  has nothing else to say, and the state does not change.
+- **A lost link by itself is not a fault**: nothing here acts on `link_alive`.
+
+Nothing stops a running task on a driver fault: this node cannot, and the backend does not read
+`state` for it yet.
 
 Every transition and every refusal is logged with the values that decided it (the task id,
 `pose_epoch`, the map, `converged`, whether a pose is available), and each transition publishes a
@@ -325,6 +348,18 @@ ros2 service call /default_robot/begin_task syncai_common/srv/BeginTask \
   "{task_id: t1, needs_localization: true}"
 ros2 service call /default_robot/end_task syncai_common/srv/EndTask \
   "{task_id: t1, outcome: 2, reason: 'the goal is occupied'}"
+ros2 service call /default_robot/set_robot_state syncai_common/srv/SetRobotState "{state: 1}"
+
+# The robot's controller reports a soft emergency stop -> ERROR (4), not releasable while it
+# lasts (code 3, FAULT_ACTIVE); cleared, it is still ERROR until released. Needs
+# driver_status_topic set (the M20's model file)
+ros2 topic pub --once --qos-durability transient_local --qos-reliability reliable \
+  /default_robot/driver_status syncai_common/msg/DriverStatus \
+  "{link_alive: true, motion_state: 2, motion_state_name: 'soft emergency stop', soft_estop: true}"
+ros2 service call /default_robot/set_robot_state syncai_common/srv/SetRobotState "{state: 1}"
+ros2 topic pub --once --qos-durability transient_local --qos-reliability reliable \
+  /default_robot/driver_status syncai_common/msg/DriverStatus \
+  "{link_alive: true, motion_state: 0, motion_state_name: 'idle'}"
 ros2 service call /default_robot/set_robot_state syncai_common/srv/SetRobotState "{state: 1}"
 
 # Another pose_epoch (a new guess, a map switch) -> UNINITIALIZED again

@@ -14,6 +14,8 @@
 //!   IDLE ──begin_task accepted──► RUNNING ──end_task(Completed / Canceled)──► IDLE
 //!   RUNNING ──end_task(Failed)──► ERROR ──set_state──► IDLE or UNINITIALIZED
 //!   IDLE ──another pose_epoch / set_state(Uninitialized)──► UNINITIALIZED
+//!   any ──driver_status: emergency stop / protection fault──► ERROR ──set_state, once the
+//!                                                     robot no longer reports it──► as above
 //! ```
 //!
 //! In memory only: a restart of this node is UNINITIALIZED with no error and no task. It can
@@ -32,15 +34,106 @@ pub struct Localization {
     pub epoch: u64,
 }
 
-/// What latched ERROR: a task that ended FAILED, the one cause there is. When a second comes (a
-/// fault from syncai_driver_manager), give this a source: [`Lifecycle::message`] must not report
-/// a driver fault to the operator as a failed task.
+/// Who latched ERROR. [`Lifecycle::message`] words the two differently: a fault of the robot's
+/// own controller must not reach the operator as a failed task.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum FaultSource {
+    /// A task ended FAILED. The id is for the log, not shown to the operator.
+    Task { task_id: String },
+    /// The robot's own controller reported it (`driver_status`).
+    Driver,
+}
+
+/// What latched ERROR.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Fault {
-    /// The task's id, for the log. Not shown to the operator.
-    pub task_id: String,
-    /// The reporter's own sentence (the failed step's error). May be empty.
+    pub source: FaultSource,
+    /// A task's: the reporter's own sentence (the failed step's error), may be empty. A
+    /// driver's: everything it reported while latched ([`Driver::fault_parts`]), `; ` between.
     pub reason: String,
+}
+
+/// One fault code off `driver_status`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DriverFault {
+    pub code: u32,
+    pub component: u32,
+    /// The controller protects itself on it; false for a warning.
+    pub protection: bool,
+    pub name: String,
+}
+
+impl DriverFault {
+    /// "0x8211 CPU Usage Overload Protection", with the component when the robot names one.
+    fn label(&self) -> String {
+        if self.component == 0 {
+            format!("{:#06x} {}", self.code, self.name)
+        } else {
+            format!(
+                "{:#06x} {} (component {:#x})",
+                self.code, self.name, self.component
+            )
+        }
+    }
+}
+
+/// syncai_driver_manager's latest `driver_status`, as much of it as the machine reads. Facts:
+/// what latches ERROR is decided here ([`Self::fault_parts`]), not by the driver.
+#[derive(Clone, Debug, PartialEq, Eq, Default)]
+pub struct Driver {
+    /// False: the fields below are the last word heard. Still judged — a robot that went quiet
+    /// in an emergency stop is not known to have left it.
+    pub link_alive: bool,
+    pub soft_estop: bool,
+    pub hard_estop: bool,
+    pub faults: Vec<DriverFault>,
+}
+
+impl Driver {
+    /// What in this sample latches ERROR, each as the operator reads it: an emergency stop and
+    /// every protection fault. Empty when the robot reports nothing of the kind.
+    pub fn fault_parts(&self) -> Vec<String> {
+        let mut parts = Vec::new();
+        if self.hard_estop {
+            parts.push("hard emergency stop".to_owned());
+        }
+        if self.soft_estop {
+            parts.push("soft emergency stop".to_owned());
+        }
+        parts.extend(
+            self.faults
+                .iter()
+                .filter(|fault| fault.protection)
+                .map(DriverFault::label),
+        );
+        parts
+    }
+
+    fn warnings(&self) -> Vec<String> {
+        self.faults
+            .iter()
+            .filter(|fault| !fault.protection)
+            .map(DriverFault::label)
+            .collect()
+    }
+}
+
+/// What a `driver_status` sample did, for the caller to log.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DriverChange {
+    Nothing,
+    /// ERROR is latched on it, or a latched driver fault has more to say.
+    Latched,
+    /// The robot no longer reports what latched ERROR. Still latched: the operator releases it.
+    Cleared,
+}
+
+/// Why the operator's switch was refused.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum SwitchRefusal {
+    NotConverged(NotConverged),
+    /// The robot's controller still reports this: there is nothing to release yet.
+    FaultActive(String),
 }
 
 /// The two states an operator can ask for. Everything else is derived.
@@ -117,6 +210,7 @@ pub struct Lifecycle {
     fault: Option<Fault>,
     task: Option<String>,
     localization: Option<Localization>,
+    driver: Option<Driver>,
 }
 
 impl Lifecycle {
@@ -167,6 +261,63 @@ impl Lifecycle {
         self.fault.as_ref()
     }
 
+    pub fn driver(&self) -> Option<&Driver> {
+        self.driver.as_ref()
+    }
+
+    /// Take a `driver_status` sample. An emergency stop or a protection fault latches ERROR —
+    /// over a failed task's too, since it is the more urgent thing to read — and the latch
+    /// outlives the report: an M20's soft emergency stop is over in 3 s by itself.
+    ///
+    /// While latched, anything further the robot reports is added to the reason: the stop and
+    /// the code that explains it come in separate reports, in either order.
+    pub fn accept_driver(&mut self, sample: Driver) -> DriverChange {
+        let was_active = self.driver_fault_active().is_some();
+        let parts = sample.fault_parts();
+        self.driver = Some(sample);
+
+        if parts.is_empty() {
+            return if was_active {
+                DriverChange::Cleared
+            } else {
+                DriverChange::Nothing
+            };
+        }
+        match &mut self.fault {
+            Some(Fault {
+                source: FaultSource::Driver,
+                reason,
+            }) => {
+                let mut grew = false;
+                for part in parts {
+                    if !reason.split("; ").any(|known| known == part) {
+                        reason.push_str("; ");
+                        reason.push_str(&part);
+                        grew = true;
+                    }
+                }
+                if grew {
+                    DriverChange::Latched
+                } else {
+                    DriverChange::Nothing
+                }
+            }
+            _ => {
+                self.fault = Some(Fault {
+                    source: FaultSource::Driver,
+                    reason: parts.join("; "),
+                });
+                DriverChange::Latched
+            }
+        }
+    }
+
+    /// What the robot's controller reports NOW that latches ERROR, if anything.
+    fn driver_fault_active(&self) -> Option<String> {
+        let parts = self.driver.as_ref()?.fault_parts();
+        (!parts.is_empty()).then(|| parts.join("; "))
+    }
+
     pub fn task(&self) -> Option<&str> {
         self.task.as_deref()
     }
@@ -177,10 +328,18 @@ impl Lifecycle {
     /// purpose: a workflow terminated from outside never sends its `end_task`, and the robot
     /// would answer BUSY for good. Refusing the switch under a live task is the backend's job.
     ///
+    /// Refused, for either target, while the robot's controller still reports what latched
+    /// ERROR: released under it, the next task would start on a robot in an emergency stop.
+    ///
     /// A refusal changes nothing, a latched error included.
-    pub fn set_state(&mut self, target: Target) -> Result<Released, NotConverged> {
+    pub fn set_state(&mut self, target: Target) -> Result<Released, SwitchRefusal> {
+        if let Some(active) = self.driver_fault_active() {
+            return Err(SwitchRefusal::FaultActive(active));
+        }
         match target {
-            Target::Idle => self.confirmed_epoch = Some(self.converged()?),
+            Target::Idle => {
+                self.confirmed_epoch = Some(self.converged().map_err(SwitchRefusal::NotConverged)?);
+            }
             Target::Uninitialized => self.confirmed_epoch = None,
         }
         Ok(Released {
@@ -234,10 +393,15 @@ impl Lifecycle {
         match outcome {
             Outcome::Completed | Outcome::Canceled => Ended::Closed,
             Outcome::Failed => {
-                self.fault = Some(Fault {
-                    task_id: task_id.to_owned(),
-                    reason: reason.trim().to_owned(),
-                });
+                // A driver fault already latched is why the task failed: it keeps the message
+                if self.fault.is_none() {
+                    self.fault = Some(Fault {
+                        source: FaultSource::Task {
+                            task_id: task_id.to_owned(),
+                        },
+                        reason: reason.trim().to_owned(),
+                    });
+                }
                 Ended::Latched
             }
         }
@@ -249,13 +413,25 @@ impl Lifecycle {
     /// Shown verbatim by the console, so it names no node, topic, service or id.
     pub fn message(&self, pose_available: bool) -> String {
         if let Some(fault) = &self.fault {
-            return if fault.reason.is_empty() {
-                "A task failed. Release the error before the robot takes another task.".to_owned()
-            } else {
-                format!(
+            return match &fault.source {
+                FaultSource::Driver if self.driver_fault_active().is_some() => format!(
+                    "The robot reports a fault: {}. The error can be released once the robot \
+                     no longer reports it.",
+                    fault.reason
+                ),
+                FaultSource::Driver => format!(
+                    "The robot reported a fault: {}. Release the error before the robot takes \
+                     another task.",
+                    fault.reason
+                ),
+                FaultSource::Task { .. } if fault.reason.is_empty() => {
+                    "A task failed. Release the error before the robot takes another task."
+                        .to_owned()
+                }
+                FaultSource::Task { .. } => format!(
                     "A task failed: {} Release the error before the robot takes another task.",
                     with_full_stop(&fault.reason)
-                )
+                ),
             };
         }
         if !self.is_initialized(pose_available) {
@@ -275,7 +451,28 @@ impl Lifecycle {
         if self.task.is_some() {
             return "A task is running.".to_owned();
         }
+        // Advisory, like the WARNING state: shown, and nothing acts on it
+        let warnings = self
+            .driver
+            .as_ref()
+            .map(Driver::warnings)
+            .unwrap_or_default();
+        if !warnings.is_empty() {
+            return format!("The robot reports a warning: {}.", warnings.join("; "));
+        }
         String::new()
+    }
+}
+
+impl SwitchRefusal {
+    /// The refusal an operator reads.
+    pub fn sentence(&self) -> String {
+        match self {
+            SwitchRefusal::NotConverged(why) => why.sentence().to_owned(),
+            SwitchRefusal::FaultActive(active) => {
+                format!("The error cannot be released: the robot still reports a fault ({active}).")
+            }
+        }
     }
 }
 
@@ -347,7 +544,7 @@ mod tests {
         let mut lifecycle = Lifecycle::default();
         assert_eq!(
             lifecycle.set_state(Target::Idle),
-            Err(NotConverged::NoLocalizer)
+            Err(SwitchRefusal::NotConverged(NotConverged::NoLocalizer))
         );
 
         lifecycle.accept_localization(Localization {
@@ -355,12 +552,15 @@ mod tests {
             converged: false,
             epoch: 1,
         });
-        assert_eq!(lifecycle.set_state(Target::Idle), Err(NotConverged::NoMap));
+        assert_eq!(
+            lifecycle.set_state(Target::Idle),
+            Err(SwitchRefusal::NotConverged(NotConverged::NoMap))
+        );
 
         lifecycle.accept_localization(located(2, false));
         assert_eq!(
             lifecycle.set_state(Target::Idle),
-            Err(NotConverged::GuessPending)
+            Err(SwitchRefusal::NotConverged(NotConverged::GuessPending))
         );
         assert!(!lifecycle.is_confirmed());
 
@@ -507,7 +707,9 @@ mod tests {
             Ended::Latched
         );
         let fault = Fault {
-            task_id: "a".to_owned(),
+            source: FaultSource::Task {
+                task_id: "a".to_owned(),
+            },
             reason: "goal occupied".to_owned(),
         };
         assert_eq!(lifecycle.fault(), Some(&fault));
@@ -553,7 +755,7 @@ mod tests {
         lifecycle.accept_localization(located(8, false));
         assert_eq!(
             lifecycle.set_state(Target::Idle),
-            Err(NotConverged::GuessPending)
+            Err(SwitchRefusal::NotConverged(NotConverged::GuessPending))
         );
         assert!(lifecycle.fault().is_some());
     }
@@ -651,5 +853,169 @@ mod tests {
             lifecycle.message(true),
             "A task failed. Release the error before the robot takes another task."
         );
+    }
+
+    fn soft_estop() -> Driver {
+        Driver {
+            link_alive: true,
+            soft_estop: true,
+            ..Driver::default()
+        }
+    }
+
+    fn standing() -> Driver {
+        Driver {
+            link_alive: true,
+            ..Driver::default()
+        }
+    }
+
+    fn cpu_overload(protection: bool) -> DriverFault {
+        DriverFault {
+            code: if protection { 0x8211 } else { 0x8201 },
+            component: 0,
+            protection,
+            name: if protection {
+                "CPU Usage Overload Protection"
+            } else {
+                "CPU Usage Overload Warning"
+            }
+            .to_owned(),
+        }
+    }
+
+    #[test]
+    fn a_soft_emergency_stop_latches_and_outlives_itself() {
+        let mut lifecycle = confirmed();
+        assert_eq!(lifecycle.accept_driver(standing()), DriverChange::Nothing);
+        assert_eq!(lifecycle.fault(), None);
+
+        assert_eq!(lifecycle.accept_driver(soft_estop()), DriverChange::Latched);
+        assert_eq!(
+            lifecycle.fault(),
+            Some(&Fault {
+                source: FaultSource::Driver,
+                reason: "soft emergency stop".to_owned(),
+            })
+        );
+        assert_eq!(
+            lifecycle.message(true),
+            "The robot reports a fault: soft emergency stop. The error can be released once \
+             the robot no longer reports it."
+        );
+
+        // 3 s later the robot is idle by itself; the error is not
+        assert_eq!(lifecycle.accept_driver(standing()), DriverChange::Cleared);
+        assert!(lifecycle.fault().is_some());
+        assert_eq!(
+            lifecycle.message(true),
+            "The robot reported a fault: soft emergency stop. Release the error before the \
+             robot takes another task."
+        );
+        assert!(matches!(
+            lifecycle.begin_task("a", false, true),
+            Err(BeginRefusal::ErrorLatched(_))
+        ));
+
+        assert!(lifecycle.set_state(Target::Idle).is_ok());
+        assert_eq!(lifecycle.fault(), None);
+        assert_eq!(lifecycle.accept_driver(standing()), DriverChange::Nothing);
+    }
+
+    #[test]
+    fn a_fault_the_robot_still_reports_cannot_be_released() {
+        let mut lifecycle = confirmed();
+        lifecycle.accept_driver(Driver {
+            link_alive: true,
+            hard_estop: true,
+            ..Driver::default()
+        });
+        for target in [Target::Idle, Target::Uninitialized] {
+            assert_eq!(
+                lifecycle.set_state(target),
+                Err(SwitchRefusal::FaultActive("hard emergency stop".to_owned()))
+            );
+        }
+        // Refused, so nothing changed: confirmed still, the error still held
+        assert!(lifecycle.is_confirmed());
+        assert!(lifecycle.fault().is_some());
+
+        // Gone quiet in it: the last word still stands
+        lifecycle.accept_driver(Driver {
+            link_alive: false,
+            hard_estop: true,
+            ..Driver::default()
+        });
+        assert!(lifecycle.set_state(Target::Idle).is_err());
+    }
+
+    #[test]
+    fn the_code_that_explains_a_stop_joins_its_reason() {
+        let mut lifecycle = confirmed();
+        lifecycle.accept_driver(soft_estop());
+        let with_code = Driver {
+            faults: vec![DriverFault {
+                component: 0x21,
+                ..cpu_overload(true)
+            }],
+            ..soft_estop()
+        };
+        assert_eq!(
+            lifecycle.accept_driver(with_code.clone()),
+            DriverChange::Latched
+        );
+        assert_eq!(
+            lifecycle.fault().unwrap().reason,
+            "soft emergency stop; 0x8211 CPU Usage Overload Protection (component 0x21)"
+        );
+        // The same again says nothing new
+        let again = Driver {
+            link_alive: false,
+            ..with_code
+        };
+        assert_eq!(lifecycle.accept_driver(again), DriverChange::Nothing);
+    }
+
+    #[test]
+    fn a_warning_is_shown_and_latches_nothing() {
+        let mut lifecycle = confirmed();
+        let warning = Driver {
+            faults: vec![cpu_overload(false)],
+            ..standing()
+        };
+        assert_eq!(lifecycle.accept_driver(warning), DriverChange::Nothing);
+        assert_eq!(lifecycle.fault(), None);
+        assert_eq!(
+            lifecycle.message(true),
+            "The robot reports a warning: 0x8201 CPU Usage Overload Warning."
+        );
+        assert_eq!(lifecycle.begin_task("a", true, true), Ok(Begun::Started));
+        assert_eq!(lifecycle.message(true), "A task is running.");
+    }
+
+    #[test]
+    fn a_task_running_through_a_driver_fault_is_still_closed_by_its_report() {
+        let mut lifecycle = confirmed();
+        lifecycle.begin_task("a", true, true).unwrap();
+        lifecycle.accept_driver(soft_estop());
+        lifecycle.accept_driver(standing());
+        assert_eq!(lifecycle.task(), Some("a"));
+
+        // The task fails of it; the message stays the robot's own fault
+        assert_eq!(
+            lifecycle.end_task("a", Outcome::Failed, "follow path failed"),
+            Ended::Latched
+        );
+        assert_eq!(lifecycle.task(), None);
+        assert_eq!(lifecycle.fault().unwrap().source, FaultSource::Driver);
+    }
+
+    #[test]
+    fn a_driver_fault_takes_over_a_failed_tasks_message() {
+        let mut lifecycle = confirmed();
+        lifecycle.begin_task("a", true, true).unwrap();
+        lifecycle.end_task("a", Outcome::Failed, "goal occupied");
+        assert_eq!(lifecycle.accept_driver(soft_estop()), DriverChange::Latched);
+        assert_eq!(lifecycle.fault().unwrap().source, FaultSource::Driver);
     }
 }

@@ -7,10 +7,13 @@
     #   battery_state syncai_driver_manager, re-published from the vendor's /BATTERY_DATA
     #   wifi_status   syncai_sys_manager
     #   safety_locked syncai_driver_manager
+    #   driver_status syncai_driver_manager, the M20's own motion state, emergency stops and
+    #                 fault codes; an emergency stop or a protection fault latches ERROR
     odom_topic: "odom"
     battery_state_topic: "battery_state"
     wifi_status_topic: "wifi_status"
     safety_locked_topic: "safety_locked"
+    driver_status_topic: "driver_status"
 
     # Not subscribed, each for want of a publisher in a type this node reads. The RobotState
     # fields they feed stay at their defaults: motor_status empty, low_level_mode's policy and

@@ -10,7 +10,7 @@ use std::time::Duration;
 use super::health::{
     self, ChargeReading, ChargingLatch, LatchChange, LowBatteryLatch, Rollup, Status,
 };
-use super::lifecycle::{Lifecycle, Localization};
+use super::lifecycle::{Driver, DriverChange, Lifecycle, Localization};
 use super::mode_poll::ModePoll;
 use super::parameters::Config;
 use super::tf::{InvalidTransform, LookupError, ReportedPose, TfBuffer, Transform};
@@ -198,6 +198,41 @@ impl RobotStateData {
                 sample.epoch,
                 self.lifecycle.is_confirmed(),
             );
+        }
+    }
+
+    /// syncai_driver_manager's latched facts about the robot's own controller. [`Lifecycle`]
+    /// decides what latches ERROR; this logs it and publishes at once. An identical sample is a
+    /// replay of the latched topic. `motion_state` is the controller's name for its state, for
+    /// the log only.
+    pub fn accept_driver_status(&mut self, sample: Driver, motion_state: &str) {
+        if self.lifecycle.driver() == Some(&sample) {
+            return;
+        }
+        let link_alive = sample.link_alive;
+        match self.lifecycle.accept_driver(sample) {
+            DriverChange::Latched => {
+                log_error!(
+                    &self.logger,
+                    "[RobotStateNode] the robot's controller reports a fault: {} (motion state \
+                     '{motion_state}', link alive: {link_alive}); state -> ERROR, latched: \
+                     every task is refused until an operator releases it with set_robot_state",
+                    self.lifecycle
+                        .fault()
+                        .map_or("", |fault| fault.reason.as_str()),
+                );
+                // The console must not show a healthy robot for the rest of the publish period.
+                self.publish();
+            }
+            DriverChange::Cleared => {
+                log_info!(
+                    &self.logger,
+                    "[RobotStateNode] the robot's controller no longer reports a fault (motion \
+                     state '{motion_state}'); ERROR stays latched until an operator releases it",
+                );
+                self.publish();
+            }
+            DriverChange::Nothing => {}
         }
     }
 

@@ -1,6 +1,6 @@
-//! The nine subscriptions, all on the node's single worker.
+//! The ten subscriptions, all on the node's single worker.
 //!
-//! Six topic names are parameters (`Topics`, per robot model); an empty one is not subscribed.
+//! Seven topic names are parameters (`Topics`, per robot model); an empty one is not subscribed.
 //! `/tf` and `/tf_static` are absolute because TF is global in ROS 2, which is why the launch
 //! file prefixes the FRAME names with `<robot_id>/` instead.
 //!
@@ -11,11 +11,13 @@ use rclrs::*;
 use ros_env::nav_msgs::msg::Odometry;
 use ros_env::sensor_msgs::msg::BatteryState;
 use ros_env::std_msgs::msg::{Bool, Int32MultiArray};
-use ros_env::syncai_common::msg::{LocalizationStatus, MotorStates, WifiStatus};
+use ros_env::syncai_common::msg::{
+    DriverFault as DriverFaultMsg, DriverStatus, LocalizationStatus, MotorStates, WifiStatus,
+};
 use ros_env::tf2_msgs::msg::TFMessage;
 
 use super::health::ChargeReading;
-use super::lifecycle::Localization;
+use super::lifecycle::{Driver, DriverFault, Localization};
 use super::parameters::Topics;
 use super::state::RobotStateData;
 use super::tf::{Quaternion, Transform};
@@ -35,6 +37,7 @@ pub struct Subscriptions {
     _motor_states: Optional<MotorStates>,
     _mode: Optional<Int32MultiArray>,
     _safety_locked: Optional<Bool>,
+    _driver_status: Optional<DriverStatus>,
     _localization_status: WorkerSubscription<LocalizationStatus, RobotStateData>,
     _tf: WorkerSubscription<TFMessage, RobotStateData>,
     _tf_static: WorkerSubscription<TFMessage, RobotStateData>,
@@ -149,6 +152,37 @@ impl Subscriptions {
                     topic.keep_last(1).reliable().transient_local(),
                     |data: &mut RobotStateData, msg: Bool| {
                         data.accept_safety_locked(msg.data);
+                    },
+                )
+            })?,
+
+            // What the robot's own controller reports of itself, from syncai_driver_manager:
+            // the second cause of ERROR. Latched, at safety_locked's price: against a VOLATILE
+            // publisher a fault standing when this node starts is never heard.
+            _driver_status: optional(&topics.driver_status, "driver_status", logger, |topic| {
+                worker.create_subscription(
+                    topic.keep_last(1).reliable().transient_local(),
+                    |data: &mut RobotStateData, msg: DriverStatus| {
+                        data.accept_driver_status(
+                            Driver {
+                                link_alive: msg.link_alive,
+                                soft_estop: msg.soft_estop,
+                                hard_estop: msg.hard_estop,
+                                faults: msg
+                                    .faults
+                                    .into_iter()
+                                    .map(|fault| DriverFault {
+                                        code: fault.code,
+                                        component: fault.component,
+                                        // Anything but a declared warning: an unknown severity
+                                        // must not pass as harmless
+                                        protection: fault.severity != DriverFaultMsg::WARNING,
+                                        name: fault.name,
+                                    })
+                                    .collect(),
+                            },
+                            &msg.motion_state_name,
+                        );
                     },
                 )
             })?,
