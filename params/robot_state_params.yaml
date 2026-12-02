@@ -27,3 +27,6 @@
     # below the warn value is rejected at startup and both fall back to 20 / 25.
     low_battery_warn_percentage: 20.0
     low_battery_clear_percentage: 25.0
+    # A task ending FAILED latches ERROR until an operator releases it. false: the failure is
+    # logged and the next task may start; an emergency stop or protection fault latches either way.
+    latch_on_task_failure: true

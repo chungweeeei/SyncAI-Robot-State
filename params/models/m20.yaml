@@ -28,3 +28,7 @@
     # vendor's body IMU, which syncai_bringup's M20.urdf has as `imu` -- the link syncai_lio_bridge
     # closes on too. Not lidar_link, through which the height reads 0.0435 m high.
     lidar_frame: "imu"
+
+    # Loop testing: a failed round (a docking that failed twice, a blocked goal) must not stop
+    # the rounds after it. The robot's own emergency stops and protection faults still latch.
+    latch_on_task_failure: false

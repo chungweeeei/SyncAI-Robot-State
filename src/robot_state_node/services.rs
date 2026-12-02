@@ -292,6 +292,27 @@ impl RobotStateData {
                     message: "The task was closed and the error is held.".to_owned(),
                 }
             }
+            Ended::FailedNotLatched => {
+                log_warn!(
+                    &self.logger,
+                    "[RobotStateNode] task '{}' FAILED ({}); not latched \
+                     (latch_on_task_failure: false); state -> {}",
+                    request.task_id,
+                    if request.reason.trim().is_empty() {
+                        "no reason given"
+                    } else {
+                        request.reason.trim()
+                    },
+                    self.status().name(),
+                );
+                self.publish();
+                EndTask_Response {
+                    success: true,
+                    message: "The task was closed; a failed task does not hold an error on \
+                              this robot."
+                        .to_owned(),
+                }
+            }
             Ended::NotRunning => {
                 log_warn!(
                     &self.logger,
