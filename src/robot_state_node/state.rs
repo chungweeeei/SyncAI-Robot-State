@@ -62,6 +62,7 @@ impl RobotStateData {
         logger: Logger,
         mode_poll: ModePoll,
     ) -> Self {
+        let lifecycle = Lifecycle::new(config.latch_on_task_failure);
         Self {
             config,
             publisher,
@@ -70,7 +71,7 @@ impl RobotStateData {
             mode_poll,
             tf: TfBuffer::default(),
             low_battery: LowBatteryLatch::default(),
-            lifecycle: Lifecycle::default(),
+            lifecycle,
             odom_velocity: None,
             battery_percentage: None,
             charging: ChargingLatch::default(),

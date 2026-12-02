@@ -118,6 +118,7 @@ RELIABLE subscriber, so subscribing with the default rclcpp/rclpy QoS receives n
 | `mode_poll_rate` | `1.0` Hz | — (params file only) |
 | `low_battery_warn_percentage` | `20.0` % | — (params file only) |
 | `low_battery_clear_percentage` | `25.0` % | — (params file only) |
+| `latch_on_task_failure` | `true` | — (the model file: the M20's `false`, for loop testing) |
 
 **Per robot model** (the layout `syncai_driver_manager` has): the launch reads
 `[system] robot_model` from the INI (`g23` when absent) and loads `params/models/<robot_model>.yaml`
@@ -162,7 +163,7 @@ All six `RobotStatus` values are emitted, most-severe-first (`health::derive_sta
 
 | `state` | Condition |
 |---|---|
-| `ERROR` | a task ended `FAILED` (`end_task`), or the robot's own controller reported an emergency stop or a `PROTECTION` fault (`driver_status`). **Latched**: only `set_robot_state` releases it. Refuses **every** task |
+| `ERROR` | a task ended `FAILED` (`end_task`; not with `latch_on_task_failure: false`, where the failure is only logged), or the robot's own controller reported an emergency stop or a `PROTECTION` fault (`driver_status`). **Latched**: only `set_robot_state` releases it. Refuses **every** task |
 | `UNINITIALIZED` | no operator has confirmed the localizer's current estimate, or there is no `map → base_link` to report. Refuses a task with a MOVE / PATROL / CHARGE step |
 | `RUNNING` | a task `begin_task` accepted and `end_task` has not closed. One at a time |
 | `CHARGING` | latched: engaged by a `battery_state` reading `POWER_SUPPLY_STATUS_CHARGING`, released only by one reading `DISCHARGING` |

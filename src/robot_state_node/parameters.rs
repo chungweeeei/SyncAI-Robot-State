@@ -36,6 +36,8 @@ pub struct Config {
     pub map: String,
     pub frames: Frames,
     pub battery_thresholds: Thresholds,
+    /// Whether a task ending FAILED latches ERROR ([`super::lifecycle::Lifecycle::new`]).
+    pub latch_on_task_failure: bool,
 }
 
 /// What is read once, to wire the node up: where to subscribe and how often the timers fire.
@@ -65,6 +67,7 @@ pub struct Topics {
 pub struct Parameters {
     _text: Vec<ReadOnlyParameter<Arc<str>>>,
     _number: Vec<ReadOnlyParameter<f64>>,
+    _flag: Vec<ReadOnlyParameter<bool>>,
 }
 
 /// Declares one read-only parameter at a time: keeps its handle, hands back its value.
@@ -72,6 +75,7 @@ struct Declarer<'a> {
     node: &'a Node,
     text: Vec<ReadOnlyParameter<Arc<str>>>,
     number: Vec<ReadOnlyParameter<f64>>,
+    flag: Vec<ReadOnlyParameter<bool>>,
 }
 
 impl Declarer<'_> {
@@ -111,6 +115,23 @@ impl Declarer<'_> {
         Ok(value)
     }
 
+    fn flag(
+        &mut self,
+        name: &str,
+        default: bool,
+        description: &str,
+    ) -> Result<bool, DeclarationError> {
+        let parameter = self
+            .node
+            .declare_parameter(name)
+            .default(default)
+            .description(description)
+            .read_only()?;
+        let value = parameter.get();
+        self.flag.push(parameter);
+        Ok(value)
+    }
+
     /// An input topic (see [`Topics`]). The defaults are the G23's names.
     fn topic(&mut self, name: &str, default: &str, from: &str) -> Result<String, DeclarationError> {
         self.text(
@@ -127,6 +148,7 @@ impl Parameters {
             node,
             text: Vec::new(),
             number: Vec::new(),
+            flag: Vec::new(),
         };
 
         let robot_id = declare.text("robot_id", "", "stamped into RobotState.robot_id")?;
@@ -167,6 +189,12 @@ impl Parameters {
             "low_battery_clear_percentage",
             health::DEFAULT_CLEAR_PERCENTAGE,
             "release the WARNING latch above this battery percentage (0-100)",
+        )?;
+        let latch_on_task_failure = declare.flag(
+            "latch_on_task_failure",
+            true,
+            "a task ending FAILED latches ERROR until an operator releases it; false = it does \
+             not (a driver fault still does)",
         )?;
         let topics = Topics {
             odom: declare.topic("odom_topic", "odom", "nav_msgs/Odometry (forward speed)")?,
@@ -226,6 +254,7 @@ impl Parameters {
                 lidar: lidar_frame,
             },
             battery_thresholds,
+            latch_on_task_failure,
         };
         let wiring = Wiring {
             topics,
@@ -246,11 +275,12 @@ impl Parameters {
         log_info!(
             node.logger(),
             "[Parameters] publish every {:?}, get_mode poll every {:?}, \
-             low battery: warn below {:.1}%, clear above {:.1}%",
+             low battery: warn below {:.1}%, clear above {:.1}%, latch_on_task_failure: {}",
             wiring.publish_period,
             wiring.mode_poll_period,
             config.battery_thresholds.warn(),
             config.battery_thresholds.clear(),
+            config.latch_on_task_failure,
         );
         // A topic left empty is logged by Subscriptions::create as skipped
         log_info!(
@@ -269,6 +299,7 @@ impl Parameters {
             Self {
                 _text: declare.text,
                 _number: declare.number,
+                _flag: declare.flag,
             },
             config,
             wiring,

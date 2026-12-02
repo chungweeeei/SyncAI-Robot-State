@@ -13,6 +13,7 @@
 //!   start ──► UNINITIALIZED ──set_state(Idle), needs converged──► IDLE
 //!   IDLE ──begin_task accepted──► RUNNING ──end_task(Completed / Canceled)──► IDLE
 //!   RUNNING ──end_task(Failed)──► ERROR ──set_state──► IDLE or UNINITIALIZED
+//!   RUNNING ──end_task(Failed), latch_on_task_failure off──► IDLE (nothing latched)
 //!   IDLE ──another pose_epoch / set_state(Uninitialized)──► UNINITIALIZED
 //!   any ──driver_status: emergency stop / protection fault──► ERROR ──set_state, once the
 //!                                                     robot no longer reports it──► as above
@@ -197,12 +198,17 @@ pub enum Ended {
     Closed,
     /// The same, and ERROR is latched.
     Latched,
+    /// A FAILED task closed like a completed one: `latch_on_task_failure` is off.
+    FailedNotLatched,
     /// The robot is not running that task. Nothing changed.
     NotRunning,
 }
 
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub struct Lifecycle {
+    /// Whether a FAILED task latches ERROR. Off for a loop test that must run on past a failed
+    /// round; a driver fault latches either way.
+    latch_on_task_failure: bool,
     /// The `pose_epoch` an operator confirmed the position at, NOT a flag: the confirmation is
     /// withdrawn by comparison, not by an event. A flag cleared by a callback would be one missed
     /// or reordered sample away from surviving a map switch.
@@ -213,7 +219,24 @@ pub struct Lifecycle {
     driver: Option<Driver>,
 }
 
+impl Default for Lifecycle {
+    fn default() -> Self {
+        Self::new(true)
+    }
+}
+
 impl Lifecycle {
+    pub fn new(latch_on_task_failure: bool) -> Self {
+        Self {
+            latch_on_task_failure,
+            confirmed_epoch: None,
+            fault: None,
+            task: None,
+            localization: None,
+            driver: None,
+        }
+    }
+
     /// Take a `localization_status` sample. Returns true when it withdrew a confirmation, for
     /// the caller to log.
     pub fn accept_localization(&mut self, sample: Localization) -> bool {
@@ -392,6 +415,7 @@ impl Lifecycle {
         self.task = None;
         match outcome {
             Outcome::Completed | Outcome::Canceled => Ended::Closed,
+            Outcome::Failed if !self.latch_on_task_failure => Ended::FailedNotLatched,
             Outcome::Failed => {
                 // A driver fault already latched is why the task failed: it keeps the message
                 if self.fault.is_none() {
@@ -1017,5 +1041,37 @@ mod tests {
         lifecycle.end_task("a", Outcome::Failed, "goal occupied");
         assert_eq!(lifecycle.accept_driver(soft_estop()), DriverChange::Latched);
         assert_eq!(lifecycle.fault().unwrap().source, FaultSource::Driver);
+    }
+
+    /// `confirmed()` with `latch_on_task_failure` off.
+    fn confirmed_not_latching() -> Lifecycle {
+        let mut lifecycle = Lifecycle::new(false);
+        lifecycle.accept_localization(located(7, true));
+        lifecycle.set_state(Target::Idle).unwrap();
+        lifecycle
+    }
+
+    #[test]
+    fn a_failed_task_latches_nothing_when_the_switch_is_off() {
+        let mut lifecycle = confirmed_not_latching();
+        lifecycle.begin_task("a", true, true).unwrap();
+        assert_eq!(
+            lifecycle.end_task("a", Outcome::Failed, "docking failed"),
+            Ended::FailedNotLatched
+        );
+        assert_eq!(lifecycle.task(), None);
+        assert_eq!(lifecycle.fault(), None);
+        assert!(lifecycle.is_confirmed());
+        assert_eq!(lifecycle.begin_task("b", true, true), Ok(Begun::Started));
+    }
+
+    #[test]
+    fn a_driver_fault_latches_with_the_switch_off_too() {
+        let mut lifecycle = confirmed_not_latching();
+        assert_eq!(lifecycle.accept_driver(soft_estop()), DriverChange::Latched);
+        assert!(matches!(
+            lifecycle.begin_task("a", true, true),
+            Err(BeginRefusal::ErrorLatched(_))
+        ));
     }
 }
