@@ -136,6 +136,11 @@ body frame is there and the link `syncai_lio_bridge` closes on too — not `lida
 merged cloud's frame at `base_link`'s origin, through which the height reads 0.0435 m high. A new
 model's file needs a colcon build.
 
+**Per lidar source**: with `[sensor.lidar] source` in the INI the launch also loads
+`params/models/<robot_model>/<source>.yaml` after the model's file, key by key, and refuses to start
+without it. The M20's `seyond` (its two Seyond lidars with seyond1's IMU in place of the RoboSense
+and `/IMU`) sets `lidar_frame: seyond1_imu`, the IMU Point-LIO's body frame then is.
+
 All are **load-time only** and declared read-only, so `ros2 param set` is rejected rather than
 silently ignored. A `low_battery_clear_percentage` at or below the warn value is rejected at
 startup and both fall back to 20/25.
