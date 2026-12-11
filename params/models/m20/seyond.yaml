@@ -1,0 +1,10 @@
+# Over params/models/m20.yaml when the system INI has [sensor.lidar] source: seyond -- the two
+# Seyond lidars with seyond1's IMU in place of the vendor's RoboSense and /IMU.
+#
+# Bare /** key: rclrs matches /** or the node's fully-qualified name only.
+/**:
+  ros__parameters:
+    # The frame that closes the height chain: Point-LIO's body frame is seyond1's IMU with this
+    # source, which seyond_lidar_driver's start_2lidar.launch.py publishes under seyond1 -- the
+    # frame syncai_lio_bridge closes on too.
+    lidar_frame: "seyond1_imu"

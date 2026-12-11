@@ -133,6 +133,8 @@ it — it would buy a lock and nothing else.
   topics and `lidar_frame`; the launch loads it after `robot_state_params.yaml` (`robot_model` from
   the INI, g23 when absent) and refuses a missing file or key. An empty topic is not subscribed
   (`Subscriptions`, `Option<WorkerSubscription>`). All layers are `/**`; README "Parameters".
+- **Per lidar source**: `[sensor.lidar] source` (the M20's `seyond`) adds
+  `params/models/<robot_model>/<source>.yaml` after the model's file, refused when missing.
 
 ## Conventions
 

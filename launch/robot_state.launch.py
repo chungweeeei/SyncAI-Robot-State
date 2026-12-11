@@ -78,39 +78,53 @@ def read_robot_model(config_path: str) -> str:
     return model
 
 
-def model_params(model: str) -> tuple[str, dict]:
-    """params/models/<model>.yaml in this package's share, and its parameters.
+def read_lidar_source(config_path: str) -> str:
+    """[sensor.lidar] source: empty is the model's own lidar, anything else names
+    params/models/<model>/<source>.yaml, laid over the model's file."""
+    config = configparser.ConfigParser()
+    config.read(config_path)
+    return config.get("sensor.lidar", "source", fallback="").strip().lower()
 
-    Raises when the file is missing, unreadable, or leaves out one of MODEL_KEYS. A new model's
-    file needs a colcon build of this package before a launch finds it (--symlink-install links
-    each file, not the directory).
-    """
-    path = os.path.join(
-        get_package_share_directory("syncai_robot_state"), "params", "models", f"{model}.yaml"
-    )
+
+def read_params(path: str, what: str) -> dict:
     if not os.path.isfile(path):
         raise RuntimeError(
-            f"robot_model '{model}' has no params/models/{model}.yaml in syncai_robot_state; "
-            "add one (see params/models/g23.yaml) and rebuild, or fix [system] robot_model"
+            f"{what} has no {path} in syncai_robot_state; add one (see params/models/g23.yaml) "
+            "and rebuild, or fix the INI"
         )
     try:
         with open(path, encoding="utf-8") as f:
             data = yaml.safe_load(f) or {}
-        params = (data.get("/**") or {}).get("ros__parameters") or {}
+        return (data.get("/**") or {}).get("ros__parameters") or {}
     except (OSError, yaml.YAMLError, AttributeError) as e:
-        raise RuntimeError(f"robot_model '{model}': '{path}' is unreadable ({e})") from e
+        raise RuntimeError(f"{what}: '{path}' is unreadable ({e})") from e
+
+
+def model_params(model: str, source: str) -> tuple[list, dict]:
+    """The model's params file (and the lidar source's over it) and their merged parameters.
+
+    Raises when a file is missing, unreadable, or the two leave out one of MODEL_KEYS. A new file
+    needs a colcon build of this package before a launch finds it (--symlink-install links each
+    file, not the directory).
+    """
+    models = os.path.join(get_package_share_directory("syncai_robot_state"), "params", "models")
+    files = [os.path.join(models, f"{model}.yaml")]
+    params = read_params(files[0], f"robot_model '{model}'")
+    if source:
+        files.append(os.path.join(models, model, f"{source}.yaml"))
+        params.update(read_params(files[1], f"robot_model '{model}', lidar source '{source}'"))
     missing = [k for k in MODEL_KEYS if k not in params]
     if missing:
         raise RuntimeError(
-            f"robot_model '{model}': '{path}' leaves {missing} unset under /** "
+            f"robot_model '{model}': {files} leave {missing} unset under /** "
             "(the code defaults are the G23's)"
         )
     skipped = [k for k in MODEL_KEYS if k.endswith("_topic") and not params[k]]
     logger.info(
-        f"robot_model '{model}': {path}"
+        f"robot_model '{model}': {files}"
         + (f"; not subscribed: {', '.join(skipped)}" if skipped else "")
     )
-    return path, params
+    return files, params
 
 
 def read_map(config_path: str) -> str | None:
@@ -140,7 +154,7 @@ def launch_setup(context, *args, **kwargs):
     config_path = LaunchConfiguration("system_config").perform(context)
     robot_id = read_robot_id(config_path)
     map_value = read_map(config_path)
-    model_file, model = model_params(read_robot_model(config_path))
+    model_files, model = model_params(read_robot_model(config_path), read_lidar_source(config_path))
 
     params_file = LaunchConfiguration("params_file")
 
@@ -162,10 +176,10 @@ def launch_setup(context, *args, **kwargs):
         executable="robot_state_node",
         namespace=robot_id,
         output="screen",
-        # All three under /**, so a later entry wins key by key.
+        # All under /**, so a later entry wins key by key.
         parameters=[
             params_file,
-            model_file,
+            *model_files,
             overrides,
         ],
     )
