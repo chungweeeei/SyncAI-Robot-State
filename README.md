@@ -58,6 +58,7 @@ name (`<robot_id>/base_link`) instead.
 | Direction | Name | Type | QoS |
 |---|---|---|---|
 | Publish | `robot_state` | `syncai_common/RobotState` | BEST_EFFORT, VOLATILE, KeepLast(1) |
+| Publish | `fleet/robot_state` | `syncai_common/FleetRobotState` | BEST_EFFORT, VOLATILE, KeepLast(1) — the other robots' copy (2026-12-17): no motors, wifi or gait controller, plus the loaded map's `map_frame` (FNV-1a of `map/<name>/poses.txt`, relative to the cwd) and `footprint`; `syncai_dds_bridge` sends it to the fleet's `/robot_state` (`fleet.rs`) |
 | Subscribe | `odom_topic`: `odom` | `nav_msgs/Odometry` | SensorData |
 | Subscribe | `battery_state_topic`: `battery_state` | `sensor_msgs/BatteryState` | SensorData |
 | Subscribe | `wifi_status_topic`: `wifi_status` | `syncai_common/WifiStatus` | BEST_EFFORT, VOLATILE, KeepLast(1) |
@@ -119,11 +120,12 @@ RELIABLE subscriber, so subscribing with the default rclcpp/rclpy QoS receives n
 | `low_battery_warn_percentage` | `20.0` % | — (params file only) |
 | `low_battery_clear_percentage` | `25.0` % | — (params file only) |
 | `latch_on_task_failure` | `true` | — (the model file: the M20's `false`, for loop testing) |
+| `footprint` | `""` | — (the model file: the costmaps' `footprint`, `"[[x, y], …]"` in base_link; sent on `fleet/robot_state`) |
 
 **Per robot model** (the layout `syncai_driver_manager` has): the launch reads
 `[system] robot_model` from the INI (`g23` when absent) and loads `params/models/<robot_model>.yaml`
 after `robot_state_params.yaml`, all three layers under `/**`, so a later one wins key by key. A
-model's file sets the six topics and `lidar_frame` (unprefixed; the launch adds `<robot_id>/`), and
+model's file sets the six topics, `footprint` and `lidar_frame` (unprefixed; the launch adds `<robot_id>/`), and
 the launch **refuses** a model with no file or one that leaves one of them out: the code defaults
 are the G23's. `g23.yaml` holds those names. `m20.yaml` (DEEP Robotics Lynx M20)
 keeps the G23's names (`battery_state` is `syncai_driver_manager`'s re-publication of the vendor's
@@ -388,13 +390,14 @@ best-effort.
 ├── rustfmt.toml / clippy.toml / .editorconfig
 ├── launch/robot_state.launch.py    # reads robot_id (and [map] name) from system.ini
 ├── params/robot_state_params.yaml  # rates, frames, battery thresholds (every model)
-├── params/models/<model>.yaml      # g23 / m20: input topics, lidar_frame
+├── params/models/<model>.yaml      # g23 / m20: input topics, lidar_frame, footprint
 ├── src/
 │   ├── main.rs
 │   └── robot_state_node/
 │       ├── mod.rs          # wiring: parameters → publisher → one worker → subscriptions + timers
 │       ├── parameters.rs   # the load-time parameters, and Hz -> period
 │       ├── state.rs        # the worker payload, sample intake, and the build-and-publish tick
+│       ├── fleet.rs        # what fleet/robot_state needs: map frame, footprint  (pure, unit-tested)
 │       ├── subscribers.rs  # the nine subscriptions and their QoS
 │       ├── services.rs     # set_robot_state / begin_task / end_task and their handlers
 │       ├── lifecycle.rs    # the robot's state machine                       (pure, unit-tested)

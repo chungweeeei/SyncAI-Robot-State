@@ -72,7 +72,8 @@ fakes cannot reach anything real.
 | --- | --- |
 | `mod.rs` | Wiring: parameters → publisher → one worker → nine subscriptions + three services + two timers |
 | `parameters.rs` | The load-time parameters (all read-only), and Hz -> period |
-| `state.rs` | The worker payload, sample intake, the latch tick and `build_state()` |
+| `state.rs` | The worker payload, sample intake, the latch tick, `build_state()` and `build_fleet_state()` |
+| `fleet.rs` | `fleet/robot_state`'s map frame (FNV-1a of `poses.txt`, = Octo3D's `mapFrameId()`) and the `footprint` parameter; unit-tested |
 | `subscribers.rs` | The nine subscriptions and their QoS |
 | `services.rs` | `set_robot_state` / `begin_task` / `end_task`: the wiring and the handlers, on the same worker |
 | `lifecycle.rs` | **Pure** state machine: the operator's confirmation (a remembered `pose_epoch`), the running task, the latched failure; unit-tested |

@@ -40,6 +40,7 @@ MODEL_KEYS = (
     "safety_locked_topic",
     "driver_status_topic",
     "lidar_frame",
+    "footprint",
 )
 
 logger = launch_logging.get_logger("robot_state.launch")

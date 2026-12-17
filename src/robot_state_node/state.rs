@@ -2,11 +2,13 @@
 //! node's single [`Worker`] and takes no lock (`mod.rs`, "Threading").
 
 use rclrs::*;
+use ros_env::geometry_msgs::msg::Point32;
 use ros_env::syncai_common::msg::{
-    MotorStates, RobotLowLevelMode, RobotPose, RobotState, RobotStatus,
+    FleetRobotState, MotorStates, RobotLowLevelMode, RobotPose, RobotState, RobotStatus,
 };
 use std::time::Duration;
 
+use super::fleet::MapFrame;
 use super::health::{
     self, ChargeReading, ChargingLatch, LatchChange, LowBatteryLatch, Rollup, Status,
 };
@@ -24,9 +26,12 @@ const SAMPLE_LOG_THROTTLE: Duration = Duration::from_secs(5);
 pub struct RobotStateData {
     config: Config,
     publisher: Publisher<RobotState>,
+    fleet_publisher: Publisher<FleetRobotState>,
     clock: Clock,
     pub(super) logger: Logger,
     mode_poll: ModePoll,
+    /// The loaded map's frame, re-read by the tick ([`Self::on_timer`]).
+    map_frame: MapFrame,
 
     tf: TfBuffer,
     low_battery: LowBatteryLatch,
@@ -58,6 +63,7 @@ impl RobotStateData {
     pub fn new(
         config: Config,
         publisher: Publisher<RobotState>,
+        fleet_publisher: Publisher<FleetRobotState>,
         clock: Clock,
         logger: Logger,
         mode_poll: ModePoll,
@@ -66,9 +72,11 @@ impl RobotStateData {
         Self {
             config,
             publisher,
+            fleet_publisher,
             clock,
             logger,
             mode_poll,
+            map_frame: MapFrame::default(),
             tf: TfBuffer::default(),
             low_battery: LowBatteryLatch::default(),
             lifecycle,
@@ -269,18 +277,64 @@ impl RobotStateData {
     /// [`Self::publish`], not this.
     pub fn on_timer(&mut self) {
         self.update_low_battery();
+        let map = self.loaded_map().to_owned();
+        self.map_frame.refresh(&map);
         self.publish();
+    }
+
+    /// The localizer's loaded map once it has said, which a map switch changes without a
+    /// restart of this node; the launch's `[map] name` until then.
+    fn loaded_map(&self) -> &str {
+        self.lifecycle
+            .localization()
+            .map_or(self.config.map.as_str(), |l| l.map.as_str())
     }
 
     /// Build and send one `robot_state`. Called by the tick, and at once after every transition
     /// of the state machine, so a caller's next read shows what it just did.
     pub(super) fn publish(&self) {
         let msg = self.build_state();
+        let fleet = self.build_fleet_state(&msg);
         if let Err(e) = self.publisher.publish(msg) {
             log_error!(
                 self.logger.throttle(SAMPLE_LOG_THROTTLE),
                 "[RobotStateNode] publish robot_state failed: {e}"
             );
+        }
+        if let Err(e) = self.fleet_publisher.publish(fleet) {
+            log_error!(
+                self.logger.throttle(SAMPLE_LOG_THROTTLE),
+                "[RobotStateNode] publish fleet/robot_state failed: {e}"
+            );
+        }
+    }
+
+    /// What the other robots get of `state`: no motors, wifi or gait controller.
+    fn build_fleet_state(&self, state: &RobotState) -> FleetRobotState {
+        #[allow(clippy::cast_possible_truncation)] // a body's corners, within 2 m
+        let footprint = self
+            .config
+            .footprint
+            .iter()
+            .map(|&[x, y]| Point32 {
+                x: x as f32,
+                y: y as f32,
+                z: 0.0,
+            })
+            .collect();
+        FleetRobotState {
+            version: FleetRobotState::VERSION,
+            robot_id: state.robot_id.clone(),
+            map: self.loaded_map().to_owned(),
+            map_frame: self.map_frame.id().to_owned(),
+            mode: state.mode,
+            state: state.state,
+            state_message: state.state_message.clone(),
+            localization_valid: state.localization_valid,
+            pose: state.localization_status.position.clone(),
+            speed: state.localization_status.velocity,
+            battery_percentage: state.battery_status.battery_percentage,
+            footprint,
         }
     }
 
