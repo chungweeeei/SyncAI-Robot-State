@@ -14,3 +14,7 @@
     # The URDF link that closes the height chain: Point-LIO's body frame is the MID360's IMU,
     # which syncai_bringup's G23.urdf has as lidar_top_imu, not the lidar's own lidar_top.
     lidar_frame: "lidar_top_imu"
+
+    # The body's corners in base_link, sent on fleet/robot_state so that the other robots keep off
+    # this one's nose and tail while it stands. = the costmaps' `footprint` for this model.
+    footprint: "[[0.35,0.22],[0.35,-0.22],[-0.35,-0.22],[-0.35,0.22]]"

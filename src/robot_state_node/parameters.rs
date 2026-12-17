@@ -2,6 +2,7 @@ use rclrs::*;
 use std::sync::Arc;
 use std::time::Duration;
 
+use super::fleet;
 use super::health::{self, Thresholds};
 use super::tf::Frames;
 
@@ -38,6 +39,8 @@ pub struct Config {
     pub battery_thresholds: Thresholds,
     /// Whether a task ending FAILED latches ERROR ([`super::lifecycle::Lifecycle::new`]).
     pub latch_on_task_failure: bool,
+    /// The robot's corners in base_frame, sent on `fleet/robot_state`; empty = none.
+    pub footprint: Vec<[f64; 2]>,
 }
 
 /// What is read once, to wire the node up: where to subscribe and how often the timers fire.
@@ -196,6 +199,20 @@ impl Parameters {
             "a task ending FAILED latches ERROR until an operator releases it; false = it does \
              not (a driver fault still does)",
         )?;
+        let footprint_text = declare.text(
+            "footprint",
+            "",
+            "the robot's corners in base_frame, \"[[x, y], ...]\" as the costmaps take it; sent \
+             on fleet/robot_state so that the other robots keep off it; empty = none",
+        )?;
+        let footprint = fleet::parse_footprint(&footprint_text).unwrap_or_else(|e| {
+            log_error!(
+                node.logger(),
+                "[Parameters] footprint '{footprint_text}' not used ({e}): the other robots see \
+                 this one as a disc"
+            );
+            Vec::new()
+        });
         let topics = Topics {
             odom: declare.topic("odom_topic", "odom", "nav_msgs/Odometry (forward speed)")?,
             battery_state: declare.topic(
@@ -255,6 +272,7 @@ impl Parameters {
             },
             battery_thresholds,
             latch_on_task_failure,
+            footprint,
         };
         let wiring = Wiring {
             topics,

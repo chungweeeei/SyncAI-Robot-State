@@ -1,3 +1,4 @@
+mod fleet;
 mod health;
 mod lifecycle;
 mod mode_poll;
@@ -11,7 +12,7 @@ mod wifi;
 use std::error::Error;
 
 use rclrs::*;
-use ros_env::syncai_common::msg::RobotState;
+use ros_env::syncai_common::msg::{FleetRobotState, RobotState};
 
 use mode_poll::ModePoll;
 use parameters::Parameters;
@@ -59,10 +60,15 @@ impl RobotStateNode {
         // RELIABLE subscriber, so one made with the rclcpp / rclpy default QoS receives NOTHING.
         let publisher: Publisher<RobotState> =
             node.create_publisher("robot_state".keep_last(1).best_effort().volatile())?;
+        // The other robots' view (fleet.rs), with the same QoS: syncai_dds_bridge reads it best
+        // effort and sends it to the fleet's /robot_state.
+        let fleet_publisher: Publisher<FleetRobotState> =
+            node.create_publisher("fleet/robot_state".keep_last(1).best_effort().volatile())?;
 
         let worker = node.create_worker(RobotStateData::new(
             config,
             publisher,
+            fleet_publisher,
             node.get_clock(),
             node.logger().clone(),
             ModePoll::create(&node)?,
