@@ -135,7 +135,8 @@ it — it would buy a lock and nothing else.
   the INI, g23 when absent) and refuses a missing file or key. An empty topic is not subscribed
   (`Subscriptions`, `Option<WorkerSubscription>`). All layers are `/**`; README "Parameters".
 - **Per lidar source**: `[sensor.lidar] source` (the M20's `seyond`) adds
-  `params/models/<robot_model>/<source>.yaml` after the model's file, refused when missing.
+  `params/models/<robot_model>/<source>.yaml` after the model's file, refused when missing;
+  a model's own lidar (`OWN_LIDARS`) adds none.
 
 ## Conventions
 

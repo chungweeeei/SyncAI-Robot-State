@@ -79,12 +79,18 @@ def read_robot_model(config_path: str) -> str:
     return model
 
 
+# The [sensor.lidar] source values that are a robot model's own lidar: its params are the model's
+# file, so there is no <source>.yaml over it. bringup.launch.py checks the value against the model.
+OWN_LIDARS = ("mid360", "mid360s", "robosense")
+
+
 def read_lidar_source(config_path: str) -> str:
-    """[sensor.lidar] source: empty is the model's own lidar, anything else names
+    """[sensor.lidar] source: empty is the model's own lidar (OWN_LIDARS), anything else names
     params/models/<model>/<source>.yaml, laid over the model's file."""
     config = configparser.ConfigParser()
     config.read(config_path)
-    return config.get("sensor.lidar", "source", fallback="").strip().lower()
+    source = config.get("sensor.lidar", "source", fallback="").strip().lower()
+    return "" if source in OWN_LIDARS else source
 
 
 def read_params(path: str, what: str) -> dict:
