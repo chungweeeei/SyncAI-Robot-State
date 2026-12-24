@@ -1,4 +1,5 @@
 use rclrs::*;
+use std::any::Any;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -32,8 +33,8 @@ pub fn period_from_rate(rate_hz: f64) -> Duration {
 /// rejected.
 pub struct Config {
     pub robot_id: String,
-    /// The loaded map's bare name, from the INI's `[map] name` by way of the launch file; empty
-    /// when the robot has no map.
+    /// The INI's `[map] name` by way of the launch file, empty when the robot has no map. Reported
+    /// only until the localizer names its loaded map (`RobotStateData::loaded_map`).
     pub map: String,
     pub frames: Frames,
     pub battery_thresholds: Thresholds,
@@ -68,71 +69,41 @@ pub struct Topics {
 ///
 /// Only the handles are held: a parameter is undeclared when its handle drops.
 pub struct Parameters {
-    _text: Vec<ReadOnlyParameter<Arc<str>>>,
-    _number: Vec<ReadOnlyParameter<f64>>,
-    _flag: Vec<ReadOnlyParameter<bool>>,
+    _handles: Vec<Box<dyn Any>>,
 }
 
 /// Declares one read-only parameter at a time: keeps its handle, hands back its value.
 struct Declarer<'a> {
     node: &'a Node,
-    text: Vec<ReadOnlyParameter<Arc<str>>>,
-    number: Vec<ReadOnlyParameter<f64>>,
-    flag: Vec<ReadOnlyParameter<bool>>,
+    handles: Vec<Box<dyn Any>>,
 }
 
 impl Declarer<'_> {
+    fn value<T: ParameterVariant>(
+        &mut self,
+        name: &str,
+        default: T,
+        description: &str,
+    ) -> Result<T, DeclarationError> {
+        let parameter = self
+            .node
+            .declare_parameter(name)
+            .default(default)
+            .description(description)
+            .read_only()?;
+        let value = parameter.get();
+        self.handles.push(Box::new(parameter));
+        Ok(value)
+    }
+
     fn text(
         &mut self,
         name: &str,
         default: &str,
         description: &str,
     ) -> Result<String, DeclarationError> {
-        let parameter = self
-            .node
-            .declare_parameter(name)
-            // Turbofished: nothing downstream pins the element type, so a bare
-            // Arc::from leaves the parameter as ReadOnlyParameter<Arc<_>>
-            .default(Arc::<str>::from(default))
-            .description(description)
-            .read_only()?;
-        let value = parameter.get().to_string();
-        self.text.push(parameter);
-        Ok(value)
-    }
-
-    fn number(
-        &mut self,
-        name: &str,
-        default: f64,
-        description: &str,
-    ) -> Result<f64, DeclarationError> {
-        let parameter = self
-            .node
-            .declare_parameter(name)
-            .default(default)
-            .description(description)
-            .read_only()?;
-        let value = parameter.get();
-        self.number.push(parameter);
-        Ok(value)
-    }
-
-    fn flag(
-        &mut self,
-        name: &str,
-        default: bool,
-        description: &str,
-    ) -> Result<bool, DeclarationError> {
-        let parameter = self
-            .node
-            .declare_parameter(name)
-            .default(default)
-            .description(description)
-            .read_only()?;
-        let value = parameter.get();
-        self.flag.push(parameter);
-        Ok(value)
+        let value = self.value(name, Arc::<str>::from(default), description)?;
+        Ok(value.to_string())
     }
 
     /// An input topic (see [`Topics`]). The defaults are the G23's names.
@@ -149,16 +120,14 @@ impl Parameters {
     pub fn declare(node: &Node) -> Result<(Self, Config, Wiring), DeclarationError> {
         let mut declare = Declarer {
             node,
-            text: Vec::new(),
-            number: Vec::new(),
-            flag: Vec::new(),
+            handles: Vec::new(),
         };
 
         let robot_id = declare.text("robot_id", "", "stamped into RobotState.robot_id")?;
         let map = declare.text(
             "map",
             "",
-            "stamped into RobotState.map; the loaded map's bare name",
+            "the loaded map's bare name, reported until localization_status names one",
         )?;
         let global_frame =
             declare.text("global_frame", "map", "TF frame the pose is reported in")?;
@@ -179,21 +148,20 @@ impl Parameters {
             "URDF link of the lidar's IMU that ties body_frame back to base_frame; the launch file \
              prefixes it with <robot_id>/",
         )?;
-        let publish_rate =
-            declare.number("publish_rate", 1.0, "robot_state publish rate, in Hz")?;
+        let publish_rate = declare.value("publish_rate", 1.0, "robot_state publish rate, in Hz")?;
         // Not tied to publish_rate: each poll costs sys_manager subprocesses (mode_poll.rs).
-        let mode_poll_rate = declare.number("mode_poll_rate", 1.0, "get_mode poll rate, in Hz")?;
-        let low_battery_warn_percentage = declare.number(
+        let mode_poll_rate = declare.value("mode_poll_rate", 1.0, "get_mode poll rate, in Hz")?;
+        let low_battery_warn_percentage = declare.value(
             "low_battery_warn_percentage",
             health::DEFAULT_WARN_PERCENTAGE,
             "latch state=WARNING below this battery percentage (0-100)",
         )?;
-        let low_battery_clear_percentage = declare.number(
+        let low_battery_clear_percentage = declare.value(
             "low_battery_clear_percentage",
             health::DEFAULT_CLEAR_PERCENTAGE,
             "release the WARNING latch above this battery percentage (0-100)",
         )?;
-        let latch_on_task_failure = declare.flag(
+        let latch_on_task_failure = declare.value(
             "latch_on_task_failure",
             true,
             "a task ending FAILED latches ERROR until an operator releases it; false = it does \
@@ -304,20 +272,19 @@ impl Parameters {
         log_info!(
             node.logger(),
             "[Parameters] topics: odom '{}', battery_state '{}', wifi_status '{}', \
-             motor_states '{}', mode '{}', safety_locked '{}'",
+             motor_states '{}', mode '{}', safety_locked '{}', driver_status '{}'",
             wiring.topics.odom,
             wiring.topics.battery_state,
             wiring.topics.wifi_status,
             wiring.topics.motor_states,
             wiring.topics.mode,
             wiring.topics.safety_locked,
+            wiring.topics.driver_status,
         );
 
         Ok((
             Self {
-                _text: declare.text,
-                _number: declare.number,
-                _flag: declare.flag,
+                _handles: declare.handles,
             },
             config,
             wiring,

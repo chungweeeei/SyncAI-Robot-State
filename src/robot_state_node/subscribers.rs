@@ -207,17 +207,10 @@ impl Subscriptions {
                 },
             )?,
 
-            _tf: worker.create_subscription(
-                "/tf".keep_last(TF_DEPTH),
-                |data: &mut RobotStateData, msg: TFMessage| {
-                    accept_tf_message(data, msg);
-                },
-            )?,
+            _tf: worker.create_subscription("/tf".keep_last(TF_DEPTH), accept_tf_message)?,
             _tf_static: worker.create_subscription(
                 "/tf_static".keep_last(TF_DEPTH).transient_local(),
-                |data: &mut RobotStateData, msg: TFMessage| {
-                    accept_tf_message(data, msg);
-                },
+                accept_tf_message,
             )?,
         })
     }

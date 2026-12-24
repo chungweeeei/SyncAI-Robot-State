@@ -1,15 +1,16 @@
 # Parameters for the syncai_robot_state node that every robot model shares. What is one model's
-# (the six input topics and lidar_frame) is in params/models/<robot_model>.yaml, loaded after this
+# (the input topics, lidar_frame and footprint) is in params/models/<robot_model>.yaml, loaded after this
 # file by robot_state.launch.py.
 #
 # The key is a bare /**: rclrs does not expand /**/syncai_robot_state, which would silently match
-# nothing and leave every value at its code default (README, "Design notes").
+# nothing and leave every value at its code default (CLAUDE.md, "rclrs pitfalls").
 /**:
   ros__parameters:
     # robot_id, map and the three robot frames are overridden by the launch file from the system
     # INI; the values here are fallbacks for a node run without it.
     robot_id: "default_robot"
-    # Empty, so a node run without the launch claims no map.
+    # Empty, so a node run without the launch claims no map. Reported only until the localizer's
+    # localization_status names the loaded map.
     map: ""
     # TF frame names are not namespaced by ROS: the launch prefixes base_frame, body_frame and the
     # model's lidar_frame with <robot_id>/ and leaves global_frame as "map".

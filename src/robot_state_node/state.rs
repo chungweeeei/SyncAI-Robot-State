@@ -30,7 +30,7 @@ pub struct RobotStateData {
     clock: Clock,
     pub(super) logger: Logger,
     mode_poll: ModePoll,
-    /// The loaded map's frame, re-read by the tick ([`Self::on_timer`]).
+    /// The loaded map's frame, brought up to date by [`Self::publish`].
     map_frame: MapFrame,
 
     tf: TfBuffer,
@@ -277,8 +277,6 @@ impl RobotStateData {
     /// [`Self::publish`], not this.
     pub fn on_timer(&mut self) {
         self.update_low_battery();
-        let map = self.loaded_map().to_owned();
-        self.map_frame.refresh(&map);
         self.publish();
     }
 
@@ -292,7 +290,11 @@ impl RobotStateData {
 
     /// Build and send one `robot_state`. Called by the tick, and at once after every transition
     /// of the state machine, so a caller's next read shows what it just did.
-    pub(super) fn publish(&self) {
+    pub(super) fn publish(&mut self) {
+        // Here, not in the tick: a map switch publishes at once, and `map` must not go out with
+        // the previous map's `map_frame`.
+        let map = self.loaded_map().to_owned();
+        self.map_frame.refresh(&map);
         let msg = self.build_state();
         let fleet = self.build_fleet_state(&msg);
         if let Err(e) = self.publisher.publish(msg) {
@@ -325,7 +327,7 @@ impl RobotStateData {
         FleetRobotState {
             version: FleetRobotState::VERSION,
             robot_id: state.robot_id.clone(),
-            map: self.loaded_map().to_owned(),
+            map: state.map.clone(),
             map_frame: self.map_frame.id().to_owned(),
             mode: state.mode,
             state: state.state,
@@ -385,7 +387,7 @@ impl RobotStateData {
             // motor_states directly for sub-second resolution.
             timestamp: self.timestamp_seconds(),
             robot_id: self.config.robot_id.clone(),
-            map: self.config.map.clone(),
+            map: self.loaded_map().to_owned(),
             mode: self.mode_poll.reported_mode(),
             ..Default::default()
         };

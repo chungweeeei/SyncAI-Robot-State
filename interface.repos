@@ -16,8 +16,8 @@
 #
 # The import lands next to this package in the workspace, never inside this repo: it is another git
 # repo's working tree. Change messages there and commit them there; the next --force import
-# overwrites anything uncommitted. SyncAI-Robot-Workspace has its own interface.repos for the same
-# package, so this file is only for developing this repo on its own.
+# overwrites anything uncommitted. SyncAI-Robot-Workspace imports the same package from
+# its dependencies.repos, so this file is only for developing this repo on its own.
 #
 # Track dev (that repo's default branch): main lags behind dev.
 repositories:
