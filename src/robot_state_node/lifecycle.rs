@@ -500,6 +500,27 @@ impl SwitchRefusal {
     }
 }
 
+impl BeginRefusal {
+    /// The refusal an operator reads.
+    pub fn sentence(&self) -> &'static str {
+        match self {
+            BeginRefusal::ErrorLatched(fault) if fault.source == FaultSource::Driver => {
+                "The robot refused the task: it reported a fault and the error has not been \
+                 released."
+            }
+            BeginRefusal::ErrorLatched(_) => {
+                "The robot refused the task: an earlier task failed and the error has not been \
+                 released."
+            }
+            BeginRefusal::NotInitialized => {
+                "The robot refused the task: its position on the map has not been confirmed by an \
+                 operator."
+            }
+            BeginRefusal::Busy { .. } => "The robot refused the task: another task is running.",
+        }
+    }
+}
+
 impl NotConverged {
     /// The refusal an operator reads when Confirm is turned down.
     pub fn sentence(self) -> &'static str {
@@ -1032,6 +1053,20 @@ mod tests {
         );
         assert_eq!(lifecycle.task(), None);
         assert_eq!(lifecycle.fault().unwrap().source, FaultSource::Driver);
+    }
+
+    /// A fault of the robot's own controller must not reach the operator as a failed task.
+    #[test]
+    fn a_refused_task_is_told_which_kind_of_error_is_latched() {
+        let mut lifecycle = confirmed();
+        lifecycle.begin_task("a", true, true).unwrap();
+        lifecycle.end_task("a", Outcome::Failed, "x");
+        let refusal = lifecycle.begin_task("b", true, true).unwrap_err();
+        assert!(refusal.sentence().contains("an earlier task failed"));
+
+        lifecycle.accept_driver(soft_estop());
+        let refusal = lifecycle.begin_task("b", true, true).unwrap_err();
+        assert!(refusal.sentence().contains("it reported a fault"));
     }
 
     #[test]

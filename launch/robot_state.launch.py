@@ -1,4 +1,4 @@
-# Launch the syncai_robot_state node. Three things come from the system INI:
+# Launch the syncai_robot_state node. Four things come from the system INI:
 #
 # - [system] robot_id: the node's namespace, its `robot_id` parameter, and the prefix of the
 #   base_frame / body_frame / lidar_frame parameters (TF frame names are not namespaced by ROS;
@@ -7,7 +7,9 @@
 #   robot_state_params.yaml. A model with no file, or one that leaves out a key, fails the
 #   launch: the code defaults are the G23's, and another robot on them would look healthy with
 #   half its state missing.
-# - [map] name: the `map` parameter, so RobotState.map is the map this instance loaded.
+# - [sensor.lidar] source: a lidar that is not the model's own adds
+#   params/models/<robot_model>/<source>.yaml after the model's file.
+# - [map] name: the `map` parameter, RobotState.map until the localizer names its loaded map.
 
 import configparser
 import os
@@ -46,34 +48,19 @@ MODEL_KEYS = (
 logger = launch_logging.get_logger("robot_state.launch")
 
 
-def read_robot_id(config_path: str) -> str:
-    config = configparser.ConfigParser()
-    if not config.read(config_path):
-        logger.warning(
-            f"System config '{config_path}' not found; "
-            f"falling back to robot_id '{FALLBACK_ROBOT_ID}'"
-        )
-        return FALLBACK_ROBOT_ID
-
+def read_robot_id(config: configparser.ConfigParser) -> str:
     robot_id = config.get("system", "robot_id", fallback="").strip()
     if not robot_id:
-        logger.warning(
-            f"No [system] robot_id in '{config_path}'; "
-            f"falling back to '{FALLBACK_ROBOT_ID}'"
-        )
+        logger.warning(f"No [system] robot_id in the INI; falling back to '{FALLBACK_ROBOT_ID}'")
         return FALLBACK_ROBOT_ID
-
     return robot_id
 
 
-def read_robot_model(config_path: str) -> str:
-    """[system] robot_model of the INI, `g23` when the key (or the file) is missing."""
-    config = configparser.ConfigParser()
-    config.read(config_path)
+def read_robot_model(config: configparser.ConfigParser) -> str:
     model = config.get("system", "robot_model", fallback="").strip().lower()
     if not model:
         logger.warning(
-            f"No [system] robot_model in '{config_path}'; reading it as '{DEFAULT_ROBOT_MODEL}'"
+            f"No [system] robot_model in the INI; reading it as '{DEFAULT_ROBOT_MODEL}'"
         )
         return DEFAULT_ROBOT_MODEL
     return model
@@ -84,11 +71,9 @@ def read_robot_model(config_path: str) -> str:
 OWN_LIDARS = ("mid360", "mid360s", "robosense")
 
 
-def read_lidar_source(config_path: str) -> str:
+def read_lidar_source(config: configparser.ConfigParser) -> str:
     """[sensor.lidar] source: empty is the model's own lidar (OWN_LIDARS), anything else names
     params/models/<model>/<source>.yaml, laid over the model's file."""
-    config = configparser.ConfigParser()
-    config.read(config_path)
     source = config.get("sensor.lidar", "source", fallback="").strip().lower()
     return "" if source in OWN_LIDARS else source
 
@@ -134,24 +119,10 @@ def model_params(model: str, source: str) -> tuple[list, dict]:
     return files, params
 
 
-def read_map(config_path: str) -> str | None:
-    """[map] name of the INI: the loaded map's bare name, as the workspace's launch files and the
-    backend read it.
-
-    An INI that names no map (an empty `name:` is a robot with no map yet, the first deployment's
-    INI) returns "": RobotState.map is then empty rather than some other map's name. None only
-    when the INI cannot be read, which leaves the params-file `map` in place.
-    """
-    config = configparser.ConfigParser()
-    if not config.read(config_path):
-        return None
-
+def read_map(config: configparser.ConfigParser) -> str:
+    """[map] name: the loaded map's bare name, "" for a robot with no map yet."""
     name = config.get("map", "name", fallback="").strip()
-    if not name:
-        logger.info(f"No [map] name in '{config_path}'; publishing an empty RobotState.map")
-        return ""
-
-    logger.info(f"Map from '{config_path}': {name}")
+    logger.info(f"Map: {name}" if name else "No [map] name in the INI")
     return name
 
 
@@ -159,9 +130,13 @@ def launch_setup(context, *args, **kwargs):
     # LaunchConfiguration values only resolve inside an OpaqueFunction, and we need the resolved
     # robot_id here to namespace the node and its frames.
     config_path = LaunchConfiguration("system_config").perform(context)
-    robot_id = read_robot_id(config_path)
-    map_value = read_map(config_path)
-    model_files, model = model_params(read_robot_model(config_path), read_lidar_source(config_path))
+    config = configparser.ConfigParser()
+    ini_found = bool(config.read(config_path))
+    if not ini_found:
+        logger.warning(f"System config '{config_path}' not found")
+
+    robot_id = read_robot_id(config)
+    model_files, model = model_params(read_robot_model(config), read_lidar_source(config))
 
     params_file = LaunchConfiguration("params_file")
 
@@ -173,9 +148,9 @@ def launch_setup(context, *args, **kwargs):
         "lidar_frame": f"{robot_id}/{model['lidar_frame']}",
     }
     # An INI with no map overrides too (with ""), so a stale params-file value is never published
-    # for a robot that has none; only an unreadable INI leaves the params file's value.
-    if map_value is not None:
-        overrides["map"] = map_value
+    # for a robot that has none; only a missing INI leaves the params file's value.
+    if ini_found:
+        overrides["map"] = read_map(config)
 
     # No `name=`: the node names itself "syncai_robot_state".
     robot_state_node = Node(

@@ -25,13 +25,12 @@ use subscribers::Subscriptions;
 /// `begin_task` it answers whether a task may start. Refusing a task is the one thing it decides;
 /// nothing here commands the robot.
 ///
-/// syncai_backend is the only consumer and caller, and is out of tree: the topic and the three
-/// services are a cross-repository contract. Widening a field is free, changing or removing one
-/// is not.
+/// Its topics and services are a cross-repository contract: syncai_backend reads `robot_state` and
+/// calls the services, syncai_dds_bridge carries `fleet/robot_state` to the other robots.
 ///
 /// # Threading
 ///
-/// Everything runs on ONE rclrs [`Worker`]: the nine subscriptions, the three services, the
+/// Everything runs on ONE rclrs [`Worker`]: the ten subscriptions, the three services, the
 /// publish timer and the get_mode poll timer. Callbacks on a worker never overlap, so the sample
 /// caches, the TF buffer, the health latches, the state machine and the mode poll need no lock,
 /// and the node has none.

@@ -49,7 +49,7 @@ impl Services {
 /// The handlers: each maps the request, asks [`super::lifecycle::Lifecycle`], logs what came back
 /// with the values that decided it, and publishes at once on a transition.
 impl RobotStateData {
-    /// `set_robot_state`: the operator's switch. See [`Lifecycle::set_state`] for the rules.
+    /// `set_robot_state`: the operator's switch. `Lifecycle::set_state` has the rules.
     fn set_robot_state(&mut self, request: SetRobotState_Request) -> SetRobotState_Response {
         let target = match request.state {
             RobotStatus::IDLE => Target::Idle,
@@ -133,11 +133,7 @@ impl RobotStateData {
                 &self.logger,
                 "[RobotStateNode] error released by the operator (task '{task_id}' had failed: \
                  {})",
-                if reason.is_empty() {
-                    "no reason given"
-                } else {
-                    reason.as_str()
-                },
+                reason_or_none(reason),
             ),
             Some((FaultSource::Driver, reason)) => log_info!(
                 &self.logger,
@@ -157,7 +153,7 @@ impl RobotStateData {
         }
     }
 
-    /// `begin_task`: may this task start? See [`Lifecycle::begin_task`].
+    /// `begin_task`: may this task start? `Lifecycle::begin_task` has the rules.
     fn begin_task(&mut self, request: BeginTask_Request) -> BeginTask_Response {
         let pose_available = self.pose_available();
         match self.lifecycle.begin_task(
@@ -194,27 +190,6 @@ impl RobotStateData {
                 }
             }
             Err(refusal) => {
-                let (code, message) = match &refusal {
-                    BeginRefusal::ErrorLatched(fault) if fault.source == FaultSource::Driver => (
-                        BeginTask_Response::ERROR_LATCHED,
-                        "The robot refused the task: it reported a fault and the error has not \
-                         been released.",
-                    ),
-                    BeginRefusal::ErrorLatched(_) => (
-                        BeginTask_Response::ERROR_LATCHED,
-                        "The robot refused the task: an earlier task failed and the error has \
-                         not been released.",
-                    ),
-                    BeginRefusal::NotInitialized => (
-                        BeginTask_Response::NOT_INITIALIZED,
-                        "The robot refused the task: its position on the map has not been \
-                         confirmed by an operator.",
-                    ),
-                    BeginRefusal::Busy { .. } => (
-                        BeginTask_Response::BUSY,
-                        "The robot refused the task: another task is running.",
-                    ),
-                };
                 log_warn!(
                     &self.logger,
                     "[RobotStateNode] task '{}' refused: {refusal:?} (needs localization: {}, \
@@ -228,14 +203,18 @@ impl RobotStateData {
                 );
                 BeginTask_Response {
                     accepted: false,
-                    code,
-                    message: message.to_owned(),
+                    code: match &refusal {
+                        BeginRefusal::ErrorLatched(_) => BeginTask_Response::ERROR_LATCHED,
+                        BeginRefusal::NotInitialized => BeginTask_Response::NOT_INITIALIZED,
+                        BeginRefusal::Busy { .. } => BeginTask_Response::BUSY,
+                    },
+                    message: refusal.sentence().to_owned(),
                 }
             }
         }
     }
 
-    /// `end_task`: how an accepted task ended. See [`Lifecycle::end_task`].
+    /// `end_task`: how an accepted task ended. `Lifecycle::end_task` has the rules.
     fn end_task(&mut self, request: EndTask_Request) -> EndTask_Response {
         let outcome = match request.outcome {
             EndTask_Request::COMPLETED => Outcome::Completed,
@@ -280,11 +259,7 @@ impl RobotStateData {
                     "[RobotStateNode] task '{}' FAILED ({}); state -> ERROR, latched: every \
                      task is refused until an operator releases it with set_robot_state",
                     request.task_id,
-                    if request.reason.trim().is_empty() {
-                        "no reason given"
-                    } else {
-                        request.reason.trim()
-                    },
+                    reason_or_none(&request.reason),
                 );
                 self.publish();
                 EndTask_Response {
@@ -298,11 +273,7 @@ impl RobotStateData {
                     "[RobotStateNode] task '{}' FAILED ({}); not latched \
                      (latch_on_task_failure: false); state -> {}",
                     request.task_id,
-                    if request.reason.trim().is_empty() {
-                        "no reason given"
-                    } else {
-                        request.reason.trim()
-                    },
+                    reason_or_none(&request.reason),
                     self.status().name(),
                 );
                 self.publish();
@@ -329,6 +300,14 @@ impl RobotStateData {
                 }
             }
         }
+    }
+}
+
+/// A failed task's reason, for a log line.
+fn reason_or_none(reason: &str) -> &str {
+    match reason.trim() {
+        "" => "no reason given",
+        reason => reason,
     }
 }
 

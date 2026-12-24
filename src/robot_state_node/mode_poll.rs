@@ -21,6 +21,7 @@ fn mode_name(mode: u8) -> &'static str {
         RobotMode::MAINTENANCE => "MAINTENANCE",
         RobotMode::MANUAL => "MANUAL",
         RobotMode::AUTO => "AUTO",
+        RobotMode::CALIBRATION => "CALIBRATION",
         _ => "UNKNOWN",
     }
 }
@@ -192,6 +193,7 @@ mod tests {
         assert_eq!(mode_name(RobotMode::AUTO), "AUTO");
         assert_eq!(mode_name(RobotMode::MANUAL), "MANUAL");
         assert_eq!(mode_name(RobotMode::MAINTENANCE), "MAINTENANCE");
+        assert_eq!(mode_name(RobotMode::CALIBRATION), "CALIBRATION");
         assert_eq!(mode_name(250), "UNKNOWN");
     }
 }

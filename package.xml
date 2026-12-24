@@ -13,14 +13,18 @@
        AMENT_PREFIX_PATH and wires them into the `ros_env` crate at build time, and without a
        <depend> here `ros_env::<pkg>` simply does not exist. -->
   <depend>syncai_common</depend>
+  <depend>geometry_msgs</depend>
   <depend>nav_msgs</depend>
   <depend>sensor_msgs</depend>
   <depend>std_msgs</depend>
   <!-- Only the messages: the node does its own TF lookup (src/robot_state_node/tf.rs). Unlike
        the packages above, tf2_msgs is not rebuilt by the ros2_rust underlay: the
-       ros-humble-tf2-msgs deb ships its Rust bindings (README, "rclrs notes"). -->
+       ros-humble-tf2-msgs deb ships its Rust bindings (CLAUDE.md, "rclrs pitfalls"). -->
   <depend>tf2_msgs</depend>
 
+  <!-- launch/robot_state.launch.py -->
+  <exec_depend>ament_index_python</exec_depend>
+  <exec_depend>python3-yaml</exec_depend>
   <exec_depend>launch</exec_depend>
   <exec_depend>launch_ros</exec_depend>
 
