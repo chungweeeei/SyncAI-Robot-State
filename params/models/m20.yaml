@@ -2,22 +2,15 @@
 # robot_state.launch.py when the system INI's [system] robot_model is m20. Bare /** key, as there.
 /**:
   ros__parameters:
-    # The G23's relative names, where the M20 has a publisher:
-    #   odom          syncai_lio_bridge
-    #   battery_state syncai_driver_manager, re-published from the vendor's /BATTERY_DATA
-    #   wifi_status   syncai_sys_manager
-    #   safety_locked syncai_driver_manager
-    #   driver_status syncai_driver_manager, the M20's own motion state, emergency stops and
-    #                 fault codes; an emergency stop or a protection fault latches ERROR
-    odom_topic: "odom"
-    battery_state_topic: "battery_state"
-    wifi_status_topic: "wifi_status"
-    safety_locked_topic: "safety_locked"
-    driver_status_topic: "driver_status"
+    # Relative: under /<robot_id>, where each publisher is.
+    odom_topic: "odom"                              # syncai_lio_bridge
+    battery_state_topic: "battery_state"            # syncai_driver_manager, from /BATTERY_DATA
+    wifi_status_topic: "wifi_status"                # syncai_sys_manager
+    safety_locked_topic: "safety_locked"            # syncai_driver_manager
+    driver_status_topic: "driver_status"            # syncai_driver_manager
 
-    # The G23's name, subscribed for whatever publishes it on the M20: syncai_driver_manager's m20
-    # protocol does not today (the vendor's /JOINTS_DATA_10HZ is drdds/msg/JointsData), so
-    # RobotState.motor_status stays empty until something does.
+    # No publisher on the M20 yet (the vendor's /JOINTS_DATA_10HZ is drdds/msg/JointsData), so
+    # RobotState.motor_status stays empty.
     motor_states_topic: "motor_states_low_rate"
 
     # Not subscribed: the vendor's /MOTION_STATE is drdds/msg/MotionState, which is only in the

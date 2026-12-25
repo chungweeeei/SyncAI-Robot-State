@@ -17,9 +17,8 @@ pub struct Thresholds {
     clear: f64,
 }
 
-/// The default pair, and the fallback when a params file supplies an unusable one. 20% is the
-/// number the frontend's status strip and syncai_driver_manager's safety TODO use for the same
-/// condition.
+/// The default pair, and the fallback when a params file supplies an unusable one. 20% is also the
+/// frontend's `BATTERY_WARN_PCT`.
 pub const DEFAULT_WARN_PERCENTAGE: f64 = 20.0;
 pub const DEFAULT_CLEAR_PERCENTAGE: f64 = 25.0;
 
@@ -117,7 +116,6 @@ impl LowBatteryLatch {
             self.engaged = false;
             LatchChange::Cleared(percentage)
         } else {
-            // Between the two thresholds the latch is left alone: that gap is the band.
             LatchChange::Held
         }
     }
@@ -198,16 +196,12 @@ impl Status {
 /// Everything the rollup reads, named: five bools in a row would type-check in any order.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Rollup {
-    /// A failure is latched (`Lifecycle::fault`).
     pub error: bool,
     /// An operator has confirmed the position AND there is a pose to report
     /// (`Lifecycle::is_initialized`).
     pub initialized: bool,
-    /// A task is running (`Lifecycle::task`).
     pub running: bool,
-    /// The [`ChargingLatch`].
     pub charging: bool,
-    /// The [`LowBatteryLatch`].
     pub low_battery: bool,
 }
 

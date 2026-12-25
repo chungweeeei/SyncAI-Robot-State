@@ -1,6 +1,5 @@
-//! The TF lookup `tf2_ros` would give: rclrs has no binding for it, so the node subscribes `/tf`
-//! and `/tf_static` itself and feeds the transforms into [`TfBuffer`]. [`TfBuffer::robot_pose`]
-//! answers the one question this node asks: where is the base in the global frame, at the latest
+//! The TF lookup `tf2_ros` would give: rclrs has no binding for it. [`TfBuffer::robot_pose`]
+//! answers the one question this node asks: where the base is in the global frame, at the latest
 //! available time.
 //!
 //! Pure: no ROS types; the subscription converts at the boundary.
@@ -152,11 +151,11 @@ pub struct Frames {
     /// The frame the pose is reported in.
     pub global: String,
     pub base: String,
-    /// Point-LIO's body frame, which is the lidar's built-in IMU: the one chain whose z still
-    /// climbs (see [`TfBuffer::height_through_lidar`]).
+    /// Point-LIO's body frame, which is its IMU: the one chain whose z still climbs (see
+    /// [`TfBuffer::height_through_lidar`]).
     pub body: String,
-    /// The URDF's link for that IMU (the G23's `lidar_top_imu`), whose static `base -> lidar`
-    /// closes the body chain back onto the base.
+    /// The URDF's link for that IMU, whose static `base -> lidar` closes the body chain back onto
+    /// the base.
     pub lidar: String,
 }
 
@@ -200,8 +199,8 @@ impl fmt::Display for InvalidTransform {
 /// them apart.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum LookupError {
-    /// Nothing has ever been published about this frame. On this stack it is the normal state
-    /// before `syncai_localizer` has been relocalized: `map` exists, `map -> odom` does not.
+    /// Nothing has ever been published about this frame: normal until syncai_localizer and
+    /// syncai_lio_bridge are up.
     UnknownFrame(String),
     /// Both frames are known but sit in trees that do not meet — usually a half-built TF graph.
     NotConnected { target: String, source: String },
@@ -451,8 +450,7 @@ mod tests {
         );
     }
 
-    /// The real chain on this stack: syncai_localizer publishes map -> odom, syncai_lio_bridge
-    /// publishes odom -> base_link, and the node asks for map -> base_link.
+    /// The planar chain syncai_lio_bridge publishes, `map -> odom -> base_link`.
     #[test]
     fn a_two_link_chain_composes_rotation_and_translation() {
         let mut buffer = TfBuffer::default();
@@ -536,8 +534,8 @@ mod tests {
         assert_eq!(buffer.pose_of("map", "map").unwrap(), Pose::default());
     }
 
-    /// The pre-relocalize state on the 3D stack: odom -> base_link is being published, map -> odom
-    /// is not, so `map` has never been mentioned.
+    /// Before the localizer is up: odom -> base_link is being published, map -> odom is not, so
+    /// `map` has never been mentioned.
     #[test]
     fn an_unseen_frame_is_reported_as_unknown() {
         let mut buffer = TfBuffer::default();

@@ -53,7 +53,7 @@ mod tests {
         assert_eq!(wifi_info_json(None), "null");
     }
 
-    /// Byte-for-byte, including the alphabetical key order nlohmann/json produces.
+    /// Byte-for-byte, the alphabetical key order included.
     #[test]
     fn a_sample_is_flattened_with_alphabetically_ordered_keys() {
         assert_eq!(

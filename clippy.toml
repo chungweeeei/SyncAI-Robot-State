@@ -1,3 +1,2 @@
-# clippy configuration (lint levels live in each package's Cargo.toml [lints]; only lint parameters go here)
-# Read from the package directory (next to Cargo.toml).
+# Lint parameters only; the lint levels are in Cargo.toml [lints].
 msrv = "1.85"

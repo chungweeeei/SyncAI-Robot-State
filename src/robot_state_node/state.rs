@@ -35,27 +35,20 @@ pub struct RobotStateData {
 
     tf: TfBuffer,
     low_battery: LowBatteryLatch,
-    /// The robot's state machine. Advanced by `localization_status` and by the three services;
-    /// read by the rollup in [`Self::build_state`].
     pub(super) lifecycle: Lifecycle,
 
-    /// Forward speed from `odom`: its `linear.x`, the only field read.
+    /// Forward speed, `odom`'s `linear.x`: negative when reversing.
     odom_velocity: Option<f64>,
     /// Already scaled to the 0-100 this message reports; `sensor_msgs/BatteryState` is 0-1.
     battery_percentage: Option<f64>,
-    /// Engaged by a CHARGING `battery_state`, released by a DISCHARGING one ([`ChargingLatch`]
-    /// has why). Clear until a sample arrives.
     charging: ChargingLatch,
     wifi: Option<WifiInfo>,
     /// Kept whole: `motor_status` IS a MotorStates, so the array and its timestamp stay in step.
     motor_states: Option<MotorStates>,
-    /// Fed by TWO topics: `policy_state` / `motion_state` from `mode`, `safety_state` from
-    /// `safety_locked`. Each intake writes only its own fields, so neither topic can reset what the
-    /// other reported.
+    /// Fed by TWO topics, each writing only its own fields: `policy_state` / `motion_state` from
+    /// `mode`, `safety_state` from `safety_locked`.
     ///
-    /// It carries NO freshness information: 0 / 0 / false is both the value before the first
-    /// sample and a genuine "PPO / Stand, lock released", and nothing here judges which. If a
-    /// receipt time is ever added, a REJECTED sample must not refresh it.
+    /// No freshness information: 0 / 0 / false is also a genuine "PPO / Stand, lock released".
     low_level_mode: RobotLowLevelMode,
 }
 
@@ -95,11 +88,8 @@ impl RobotStateData {
         self.odom_velocity = Some(forward_velocity);
     }
 
-    /// `percentage` is `sensor_msgs/BatteryState.percentage`, 0-1, scaled here once to the 0-100
-    /// everything below uses. syncai_driver_manager divides the BMS's 0-100 by 100 to build the
-    /// message: change one side without the other and the reading is off by 100x.
-    ///
-    /// `charge` is its `power_supply_status`, which advances the [`ChargingLatch`].
+    /// `percentage` is 0-1 (syncai_driver_manager divides the BMS's 0-100 by 100), scaled once here
+    /// to the 0-100 everything below uses.
     pub fn accept_battery(&mut self, percentage: f32, charge: ChargeReading) {
         let percentage = f64::from(percentage) * 100.0;
         self.battery_percentage = Some(percentage);
@@ -124,12 +114,9 @@ impl RobotStateData {
         self.motor_states = Some(states);
     }
 
-    /// `data[0]` = policy state, `data[1]` = motion state. Anything shorter is REJECTED, not
-    /// padded: 0 is a legitimate value on both indices (PPO / Stand), so a padded element would
-    /// let a malformed packet claim the robot is standing. The previous reading stays in place.
-    ///
-    /// More than two elements is NOT an error: a controller that starts reporting a third value
-    /// widens the array additively.
+    /// `data[0]` = policy state, `data[1]` = motion state; more elements are allowed. A shorter
+    /// sample is REJECTED, not padded: 0 is a legitimate value on both (PPO / Stand), so padding
+    /// would let a malformed packet claim the robot is standing.
     pub fn accept_low_level_mode(&mut self, data: &[i32]) {
         let [policy_state, motion_state, ..] = data else {
             log_warn!(
@@ -141,8 +128,6 @@ impl RobotStateData {
             return;
         };
 
-        // Field by field, not a fresh struct: `safety_state` comes from a different topic and a
-        // `mode` sample must not reset it to false.
         self.low_level_mode.policy_state = *policy_state;
         self.low_level_mode.motion_state = *motion_state;
     }
@@ -175,9 +160,7 @@ impl RobotStateData {
 
     // --- the state machine -------------------------------------------------------------------
 
-    /// The localizer's latched facts. [`Lifecycle`] decides what they withdraw; this adds the
-    /// log line that says WHY a confirmed robot is UNINITIALIZED again. An identical sample is a
-    /// replay of the latched topic and is not logged.
+    /// The localizer's latched facts. An identical sample is a replay of the latched topic.
     pub fn accept_localization_status(&mut self, sample: Localization) {
         if self.lifecycle.localization() == Some(&sample) {
             return;
@@ -195,7 +178,6 @@ impl RobotStateData {
                 sample.map,
                 sample.converged,
             );
-            // The console must not show a confirmed robot for the rest of the publish period.
             self.publish();
         } else {
             log_info!(
@@ -210,10 +192,8 @@ impl RobotStateData {
         }
     }
 
-    /// syncai_driver_manager's latched facts about the robot's own controller. [`Lifecycle`]
-    /// decides what latches ERROR; this logs it and publishes at once. An identical sample is a
-    /// replay of the latched topic. `motion_state` is the controller's name for its state, for
-    /// the log only.
+    /// The latched facts about the robot's own controller. An identical sample is a replay.
+    /// `motion_state` is the controller's name for its state, for the log only.
     pub fn accept_driver_status(&mut self, sample: Driver, motion_state: &str) {
         if self.lifecycle.driver() == Some(&sample) {
             return;
@@ -230,7 +210,6 @@ impl RobotStateData {
                         .fault()
                         .map_or("", |fault| fault.reason.as_str()),
                 );
-                // The console must not show a healthy robot for the rest of the publish period.
                 self.publish();
             }
             DriverChange::Cleared => {
@@ -245,13 +224,12 @@ impl RobotStateData {
         }
     }
 
-    /// There is a `map -> base_link` to report: the second condition for "initialized"
-    /// ([`Lifecycle::is_initialized`]), asked here for the services, which run between ticks.
+    /// There is a `map -> base_link` to report: the second condition of
+    /// [`Lifecycle::is_initialized`].
     pub(super) fn pose_available(&self) -> bool {
         self.robot_pose().is_ok()
     }
 
-    /// The pose to report, off the TF tree as it is now.
     fn robot_pose(&self) -> Result<ReportedPose, LookupError> {
         self.tf.robot_pose(&self.config.frames)
     }
@@ -272,9 +250,8 @@ impl RobotStateData {
 
     // --- the tick ------------------------------------------------------------------------------
 
-    /// The low-battery latch first, then the build that reads it. This is the only place that
-    /// latch advances, once per publish period: the state machine's own transitions call
-    /// [`Self::publish`], not this.
+    /// The only place the low-battery latch advances, once per publish period: the state machine's
+    /// transitions call [`Self::publish`], not this.
     pub fn on_timer(&mut self) {
         self.update_low_battery();
         self.publish();
@@ -377,14 +354,11 @@ impl RobotStateData {
         }
     }
 
-    /// Build the message from the current TF and cached samples. A pure read of the latch —
-    /// advancing it is [`Self::update_low_battery`]'s job.
+    /// Build the message from the current TF and the cached samples.
     fn build_state(&self) -> RobotState {
         let mut msg = RobotState {
-            // Whole SECONDS, because this field is passed verbatim to GET /api/v1/robot/state. It
-            // is a wall clock for the UI, not a sequence number: two messages inside one second
-            // carry the same value, so it cannot order samples or measure the rate. Subscribe
-            // motor_states directly for sub-second resolution.
+            // Whole SECONDS, passed verbatim to GET /api/v1/robot/state: a wall clock for the UI,
+            // which cannot order samples or measure the rate.
             timestamp: self.timestamp_seconds(),
             robot_id: self.config.robot_id.clone(),
             map: self.loaded_map().to_owned(),
@@ -406,8 +380,8 @@ impl RobotStateData {
                     z: pose.z,
                     yaw: pose.yaw,
                 };
-                // The planar z is 0 on every storey, which puts an upstairs robot on the ground
-                // floor for every consumer. Worth a line, not a dropped pose.
+                // The planar z is 0 on every storey: an upstairs robot reads as on the ground
+                // floor.
                 if let Some(e) = planar_z_reason {
                     log_warn!(
                         self.logger.throttle(TF_LOG_THROTTLE),
@@ -419,9 +393,8 @@ impl RobotStateData {
                 }
             }
             Err(e) => {
-                // localization_status stays zero-initialised. Deliberately NOT the last known
-                // pose: a stale pose with no age attached reads as a live one, whereas the map
-                // origin is an obviously suspicious value.
+                // localization_status stays zero, NOT the last known pose: a stale pose with no age
+                // attached reads as a live one.
                 msg.localization_valid = false;
                 log_warn!(
                     self.logger.throttle(TF_LOG_THROTTLE),
@@ -433,26 +406,20 @@ impl RobotStateData {
             }
         }
 
-        // The rollup (health::derive_status has the precedence). `localization_valid` is one of
-        // its inputs, not its meaning: UNINITIALIZED is "no operator has confirmed the position".
         msg.state = status_code(self.rollup(msg.localization_valid));
         msg.localization_converged = self.lifecycle.is_converged();
         msg.state_message = self.lifecycle.message(msg.localization_valid);
 
-        // Forward speed only (linear.x), not the speed magnitude: negative when reversing, and
-        // lateral motion is ignored.
         msg.localization_status.velocity = self.odom_velocity.unwrap_or(0.0);
         msg.battery_status.battery_percentage = self.battery_percentage.unwrap_or(0.0);
         msg.network_status.wifi_info = wifi::wifi_info_json(self.wifi.as_ref());
 
-        // Verbatim but for the unit: MotorStates.timestamp is nanoseconds on the topic and whole
-        // seconds here, like this message's own timestamp. Empty while nothing publishes it.
+        // MotorStates.timestamp is nanoseconds on the topic and whole seconds here.
         if let Some(motor_states) = &self.motor_states {
             msg.motor_status = motor_states.clone();
             msg.motor_status.timestamp = motor_states.timestamp / 1_000_000_000;
         }
 
-        // Straight through: it is not judged, and it does not touch msg.state.
         msg.low_level_mode = self.low_level_mode.clone();
 
         msg

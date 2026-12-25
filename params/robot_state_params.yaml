@@ -1,6 +1,5 @@
-# Parameters for the syncai_robot_state node that every robot model shares. What is one model's
-# (the input topics, lidar_frame and footprint) is in params/models/<robot_model>.yaml, loaded after this
-# file by robot_state.launch.py.
+# Parameters every robot model shares. What is one model's is in params/models/<robot_model>.yaml,
+# which robot_state.launch.py loads after this file.
 #
 # The key is a bare /**: rclrs does not expand /**/syncai_robot_state, which would silently match
 # nothing and leave every value at its code default (CLAUDE.md, "rclrs pitfalls").
@@ -16,13 +15,12 @@
     # model's lidar_frame with <robot_id>/ and leaves global_frame as "map".
     global_frame: "map"
     base_frame: "base_link"
-    # Point-LIO's body frame, which the height is read through: map -> base_link is planar, so
-    # its z is 0 on every storey.
+    # Point-LIO's body frame, which the height is read through: map -> base_link is planar.
     body_frame: "pointlio_body"
     # Hz. Anything needing sub-second data subscribes motor_states / odom directly;
     # RobotState.timestamp has whole-second resolution.
     publish_rate: 1.0
-    # Hz. Kept slow: every get_mode call costs sys_manager two byobu subprocesses.
+    # Hz. Kept slow: every get_mode call costs sys_manager a byobu subprocess per mode.
     mode_poll_rate: 1.0
     # Low-battery hysteresis, in percent (0-100), driving state = WARNING. A clear value at or
     # below the warn value is rejected at startup and both fall back to 20 / 25.

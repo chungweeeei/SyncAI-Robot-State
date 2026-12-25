@@ -1,5 +1,4 @@
-# colcon / cargo build output, if anyone builds this package in place rather than from the
-# workspace it is vcs-imported into (the dev container keeps them in the `workspace` volume)
+# colcon / cargo build output, when the package is built in place
 build/
 install/
 log/

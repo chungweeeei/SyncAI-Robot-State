@@ -46,7 +46,6 @@ impl MapFrame {
         }
     }
 
-    /// The frame [`Self::refresh`] found last.
     pub fn id(&self) -> &str {
         &self.id
     }
@@ -76,7 +75,7 @@ pub fn parse_footprint(text: &str) -> Result<Vec<[f64; 2]>, String> {
 mod tests {
     use super::*;
 
-    /// Octo3D's `test_peer_intent` hashes the same bytes; the value is FNV-1a 64's.
+    /// `af63dc4c8601ec8c` is FNV-1a 64's own value for `a`.
     #[test]
     fn a_map_frame_is_fnv1a_of_poses_txt() {
         assert_eq!(map_frame_id(b""), "");
