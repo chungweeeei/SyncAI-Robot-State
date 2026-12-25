@@ -40,7 +40,7 @@
   ],
   "containerEnv": {
     // 2 matches syncai_driver_manager's dev container, so the two see each other's topics.
-    // Change this to isolate from other ROS graphs on the same machine (the real robot is domain 1).
+    // Change this to isolate from other ROS graphs on the same machine (a G23 is domain 1, an M20 0).
     "ROS_DOMAIN_ID": "2",
     "RMW_IMPLEMENTATION": "rmw_cyclonedds_cpp"
   },

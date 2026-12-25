@@ -1,8 +1,7 @@
 //! `RobotState.mode` — which byobu session is up, polled from syncai_sys_manager.
 //!
-//! A service poll and not a subscription: sys_manager DERIVES the mode by asking byobu which
-//! session exists and never stores it, so it publishes no mode topic. Each call costs it two
-//! `byobu has-session` subprocesses, which is why the poll has a rate of its own, kept slow.
+//! Polled, because sys_manager DERIVES the mode from which session byobu has and publishes no
+//! topic. Each call costs it a `byobu has-session` subprocess per mode, so the poll is kept slow.
 
 use rclrs::*;
 use ros_env::syncai_common::msg::RobotMode;
@@ -31,8 +30,7 @@ fn mode_name(mode: u8) -> &'static str {
 enum Unanswered {
     /// Not waited on for long enough to presume it dead.
     Wait,
-    /// Presumed dead after `polls` ticks (sys_manager restarted between the send and its reply).
-    /// Send a fresh request.
+    /// Presumed dead after `polls` ticks. Send a fresh request.
     GiveUp { polls: u32 },
 }
 
@@ -52,20 +50,19 @@ struct InFlight {
     waited: u32,
 }
 
-/// Lives in the worker's payload and takes no lock: the reply is collected on a later tick from
-/// the [`Promise`] the request returned. A `call_then` callback would run on the executor's task
-/// pool, outside the worker, and need one.
+/// The reply is collected on a later tick from the [`Promise`] the request returned: a `call_then`
+/// callback would run outside the worker and need a lock.
 pub struct ModePoll {
     client: Client<GetMode>,
     logger: Logger,
     /// Starts at AUTO, not MAINTENANCE: this node only runs inside a session sys_manager built
     /// or adopted, so "no answer yet" means "the poll has not fired", not "the stack is down".
     reported: u8,
-    /// The request in flight, if any. At most one: a sys_manager busy with a mode switch would
-    /// otherwise queue one request per tick and answer them all at once.
+    /// The request in flight. At most one: a sys_manager busy with a mode switch would otherwise
+    /// queue one per tick and answer them all at once.
     ///
-    /// Dropping it is how a request is given up on: rclrs discards a reply whose `Promise` is
-    /// gone, so a late answer to an abandoned request cannot overwrite the fresher one.
+    /// Dropping it gives the request up: rclrs discards a reply whose `Promise` is gone, so a late
+    /// answer cannot overwrite a fresher one.
     in_flight: Option<InFlight>,
 }
 
@@ -128,8 +125,7 @@ impl ModePoll {
                 Unanswered::Wait => return,
                 Unanswered::GiveUp { polls } => {
                     // rclrs has no `prune_pending_requests`: the abandoned request stays in the
-                    // client's request board. One entry per reply lost mid-flight; while
-                    // sys_manager is down, the readiness check above stops us sending at all.
+                    // client's request board, one entry per reply lost.
                     log_warn!(
                         &self.logger,
                         "[ModePoll] get_mode unanswered for {polls} polls; retrying"

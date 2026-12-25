@@ -30,15 +30,8 @@ use subscribers::Subscriptions;
 ///
 /// # Threading
 ///
-/// Everything runs on ONE rclrs [`Worker`]: the ten subscriptions, the three services, the
-/// publish timer and the get_mode poll timer. Callbacks on a worker never overlap, so the sample
-/// caches, the TF buffer, the health latches, the state machine and the mode poll need no lock,
-/// and the node has none.
-///
-/// Nothing on the worker blocks: the pose is looked up in the in-memory [`tf::TfBuffer`], and the
-/// mode poll is a readiness check, an async send, and a reply collected on a later tick
-/// ([`ModePoll`]). Do not add a second worker without a blocking callback to justify it — it
-/// would buy a lock and nothing else.
+/// Everything runs on ONE rclrs [`Worker`]. Its callbacks never overlap, so the node needs no lock
+/// and has none. Nothing on it blocks, so a second worker would buy a lock and nothing else.
 pub struct RobotStateNode {
     // Fields drop in declaration order: the timers stop firing before the subscriptions and the
     // worker that their callbacks run on go away.
@@ -59,8 +52,8 @@ impl RobotStateNode {
         // RELIABLE subscriber, so one made with the rclcpp / rclpy default QoS receives NOTHING.
         let publisher: Publisher<RobotState> =
             node.create_publisher("robot_state".keep_last(1).best_effort().volatile())?;
-        // The other robots' view (fleet.rs), with the same QoS: syncai_dds_bridge reads it best
-        // effort and sends it to the fleet's /robot_state.
+        // The other robots' view (fleet.rs), which syncai_dds_bridge sends to the fleet's
+        // /robot_state.
         let fleet_publisher: Publisher<FleetRobotState> =
             node.create_publisher("fleet/robot_state".keep_last(1).best_effort().volatile())?;
 
@@ -111,8 +104,6 @@ impl Timers {
                     data.on_timer();
                 },
             )?,
-            // Shares the worker with the publish tick: the poll cannot be slow — it checks
-            // readiness, sends asynchronously and collects the reply on a later tick.
             _mode_poll: worker.create_timer_repeating(
                 mode_poll_period,
                 |data: &mut RobotStateData| {

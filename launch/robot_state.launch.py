@@ -4,9 +4,8 @@
 #   base_frame / body_frame / lidar_frame parameters (TF frame names are not namespaced by ROS;
 #   global_frame stays "map").
 # - [system] robot_model (g23 when absent): picks params/models/<robot_model>.yaml, loaded after
-#   robot_state_params.yaml. A model with no file, or one that leaves out a key, fails the
-#   launch: the code defaults are the G23's, and another robot on them would look healthy with
-#   half its state missing.
+#   robot_state_params.yaml. A missing file or key fails the launch: the code defaults are the
+#   G23's, and another robot on them would look healthy with half its state missing.
 # - [sensor.lidar] source: a lidar that is not the model's own adds
 #   params/models/<robot_model>/<source>.yaml after the model's file.
 # - [map] name: the `map` parameter, RobotState.map until the localizer names its loaded map.
@@ -27,12 +26,9 @@ from launch_ros.actions import Node
 # workspace inside the robot container.
 DEFAULT_SYSTEM_INI = os.path.expanduser("~/robot_ws/config/system.ini")
 FALLBACK_ROBOT_ID = "default_robot"
-
-# An INI with no [system] robot_model is a G23's.
 DEFAULT_ROBOT_MODEL = "g23"
 
-# What a model's file must set. An empty topic is a deliberate "not subscribed"; a missing key
-# would silently be the G23's.
+# What a model's file must set. An empty topic is a deliberate "not subscribed".
 MODEL_KEYS = (
     "odom_topic",
     "battery_state_topic",
@@ -66,8 +62,8 @@ def read_robot_model(config: configparser.ConfigParser) -> str:
     return model
 
 
-# The [sensor.lidar] source values that are a robot model's own lidar: its params are the model's
-# file, so there is no <source>.yaml over it. bringup.launch.py checks the value against the model.
+# The robot models' own lidars, whose params are the model's file. A new one goes in every launch
+# that has a copy of this list.
 OWN_LIDARS = ("mid360", "mid360s", "robosense")
 
 
@@ -127,8 +123,7 @@ def read_map(config: configparser.ConfigParser) -> str:
 
 
 def launch_setup(context, *args, **kwargs):
-    # LaunchConfiguration values only resolve inside an OpaqueFunction, and we need the resolved
-    # robot_id here to namespace the node and its frames.
+    # LaunchConfiguration values only resolve inside an OpaqueFunction.
     config_path = LaunchConfiguration("system_config").perform(context)
     config = configparser.ConfigParser()
     ini_found = bool(config.read(config_path))
@@ -144,7 +139,6 @@ def launch_setup(context, *args, **kwargs):
         "robot_id": robot_id,
         "base_frame": f"{robot_id}/base_link",
         "body_frame": f"{robot_id}/pointlio_body",
-        # The model's link that closes the height chain, prefixed like the other frames.
         "lidar_frame": f"{robot_id}/{model['lidar_frame']}",
     }
     # An INI with no map overrides too (with ""), so a stale params-file value is never published

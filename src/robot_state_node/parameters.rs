@@ -28,9 +28,8 @@ pub fn period_from_rate(rate_hz: f64) -> Duration {
     Duration::from_secs_f64(seconds.clamp(MIN_PERIOD.as_secs_f64(), MAX_PERIOD.as_secs_f64()))
 }
 
-/// The effective values the worker's payload reads on every tick. Not read through the parameter
-/// handles: the battery thresholds may differ from what was declared, when the supplied pair was
-/// rejected.
+/// What the worker's payload reads on every tick. The battery thresholds may differ from the
+/// declared ones, when that pair was rejected.
 pub struct Config {
     pub robot_id: String,
     /// The INI's `[map] name` by way of the launch file, empty when the robot has no map. Reported
@@ -64,10 +63,9 @@ pub struct Topics {
     pub driver_status: String,
 }
 
-/// The node's parameters, all load-time only and declared `read_only()`: each is read once, in
-/// [`Parameters::declare`], so a `ros2 param set` is rejected rather than silently ignored.
-///
-/// Only the handles are held: a parameter is undeclared when its handle drops.
+/// The handles of the node's parameters, kept because a parameter is undeclared when its handle
+/// drops. All are `read_only()`: each value is read once, in [`Parameters::declare`], so a `ros2
+/// param set` must be rejected.
 pub struct Parameters {
     _handles: Vec<Box<dyn Any>>,
 }
@@ -268,7 +266,6 @@ impl Parameters {
             config.battery_thresholds.clear(),
             config.latch_on_task_failure,
         );
-        // A topic left empty is logged by Subscriptions::create as skipped
         log_info!(
             node.logger(),
             "[Parameters] topics: odom '{}', battery_state '{}', wifi_status '{}', \
@@ -309,8 +306,7 @@ mod tests {
         assert_eq!(period_from_rate(-5.0), Duration::from_secs(1));
     }
 
-    /// `Duration::from_secs_f64` panics on NaN and on the infinity a denormal rate divides to, so
-    /// a hostile params file must not reach it.
+    /// `Duration::from_secs_f64` panics on what these rates divide to.
     #[test]
     fn unusable_rates_do_not_panic() {
         assert_eq!(period_from_rate(f64::NAN), Duration::from_secs(1));

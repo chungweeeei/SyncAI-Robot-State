@@ -1,10 +1,8 @@
-//! The three services of the robot's state machine and their handlers, on the node's single
-//! worker — so a `begin_task` cannot interleave with a `localization_status` sample or with
-//! another `begin_task`, and "confirmed, and nothing else running" is judged and applied in one
-//! step.
+//! The three services of the robot's state machine and their handlers. They run on the node's
+//! single worker, so a `begin_task` cannot interleave with a `localization_status` sample or
+//! another `begin_task`: it is judged and applied in one step.
 //!
-//! syncai_backend calls all three and is out of tree: each name and each .srv is a
-//! cross-repository contract (README, "The state machine").
+//! Each name and each .srv is a contract with syncai_backend (README, "The state machine").
 
 use rclrs::*;
 use ros_env::syncai_common::msg::RobotStatus;
@@ -76,8 +74,6 @@ impl RobotStateData {
             Ok(released) => {
                 let status = self.status();
                 self.log_switch(target, &released, status);
-                // Now, not on the next tick: the caller's very next read of robot_state should
-                // show what it just did.
                 self.publish();
                 SetRobotState_Response {
                     success: true,

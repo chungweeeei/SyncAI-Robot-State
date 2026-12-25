@@ -5,9 +5,8 @@
 //! back and publish; [`super::health::derive_status`] rolls the facts held here up with the
 //! battery into the one `state` the message carries.
 //!
-//! The localizer reports facts (`localization_status`: which map, has the last guess converged,
-//! an epoch naming the estimate) and this node decides; the README's "The state machine" has why
-//! it lives here and what each rule is for.
+//! The localizer and the driver report facts and this node decides; the README's "The state
+//! machine" has what each rule is for.
 //!
 //! ```text
 //!   start ──► UNINITIALIZED ──set_state(Idle), needs converged──► IDLE
@@ -169,7 +168,6 @@ pub struct Released {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Begun {
-    /// The task is running from now on.
     Started,
     /// This task id was already running: the caller is retrying a call whose answer it lost.
     AlreadyRunning,
@@ -209,9 +207,8 @@ pub struct Lifecycle {
     /// Whether a FAILED task latches ERROR. Off for a loop test that must run on past a failed
     /// round; a driver fault latches either way.
     latch_on_task_failure: bool,
-    /// The `pose_epoch` an operator confirmed the position at, NOT a flag: the confirmation is
-    /// withdrawn by comparison, not by an event. A flag cleared by a callback would be one missed
-    /// or reordered sample away from surviving a map switch.
+    /// The `pose_epoch` an operator confirmed the position at, NOT a flag: compared, so that no
+    /// missed or reordered sample can let a confirmation survive a map switch.
     confirmed_epoch: Option<u64>,
     fault: Option<Fault>,
     task: Option<String>,
@@ -377,8 +374,7 @@ impl Lifecycle {
     /// lost must get the same one, or it reads BUSY against itself and never sends the `end_task`
     /// that would let the robot go.
     ///
-    /// The refusals are judged in the order the operator needs them: the latched error (it holds
-    /// for every task), the unconfirmed position (it stays until someone acts), then BUSY.
+    /// The refusals are judged in the order the operator needs them.
     pub fn begin_task(
         &mut self,
         task_id: &str,
@@ -403,11 +399,9 @@ impl Lifecycle {
         Ok(Begun::Started)
     }
 
-    /// Close a task `begin_task` accepted. Matched by id, a no-op otherwise: a repeated report
-    /// is harmless, and a FAILED report for a task this node forgot (it restarted mid-task)
-    /// latches nothing.
-    ///
-    /// Completed and Canceled change nothing but the task: "back to IDLE" is the rollup's doing.
+    /// Close a task `begin_task` accepted. Matched by id, a no-op otherwise: a repeated report is
+    /// harmless, and a FAILED report for a task this node forgot (it restarted mid-task) latches
+    /// nothing.
     pub fn end_task(&mut self, task_id: &str, outcome: Outcome, reason: &str) -> Ended {
         if self.task.as_deref() != Some(task_id) {
             return Ended::NotRunning;

@@ -1,11 +1,11 @@
-//! The ten subscriptions, all on the node's single worker.
+//! The node's subscriptions, all on its single worker. A topic whose name is empty (`Topics`, per
+//! robot model) is not subscribed.
 //!
-//! Seven topic names are parameters (`Topics`, per robot model); an empty one is not subscribed.
-//! `/tf` and `/tf_static` are absolute because TF is global in ROS 2, which is why the launch
-//! file prefixes the FRAME names with `<robot_id>/` instead.
+//! `/tf` and `/tf_static` are absolute because TF is global in ROS 2, which is why the launch file
+//! prefixes the FRAME names with `<robot_id>/` instead.
 //!
-//! Each QoS mirrors its publisher. A mismatch is silent — the subscription never matches and
-//! receives nothing — so check with `ros2 topic info /<robot_id>/<topic> --verbose`.
+//! Each QoS mirrors its publisher. A mismatch is silent — nothing is received — so change the two
+//! sides together, and check with `ros2 topic info /<robot_id>/<topic> --verbose`.
 
 use rclrs::*;
 use ros_env::nav_msgs::msg::Odometry;
@@ -112,9 +112,8 @@ impl Subscriptions {
                 )
             })?,
 
-            // From syncai_driver_manager: its 20 Hz motor_states_low_rate, not the ~200 Hz
-            // motor_states, since only the latest sample is used. Against a driver_manager that
-            // does not publish it, motor_status stays empty with no error.
+            // From syncai_driver_manager: its 20 Hz copy of motor_states (~200 Hz), since only the
+            // latest sample is used.
             _motor_states: optional(&topics.motor_states, "motor_states", logger, |topic| {
                 worker.create_subscription(
                     topic.sensor_data_qos(),
@@ -124,29 +123,19 @@ impl Subscriptions {
                 )
             })?,
 
-            // The gait controller's state, as syncai_driver_manager reports it. RELIABLE depth
-            // 10, mirroring that publisher: the topic is edge-triggered, so a dropped sample can
-            // be the only announcement of a state change. If the publisher is relaxed to
-            // best-effort, this subscription stops matching, silently.
+            // From syncai_driver_manager. RELIABLE: it is published on a change only, so a dropped
+            // sample can be the only announcement of one.
             _mode: optional(&topics.mode, "mode", logger, |topic| {
                 worker.create_subscription(
                     topic.keep_last(10),
                     |data: &mut RobotStateData, msg: Int32MultiArray| {
-                        // `layout` is never populated by the driver: the positional meaning
-                        // of data[] is convention.
                         data.accept_low_level_mode(&msg.data);
                     },
                 )
             })?,
 
-            // syncai_driver_manager's software safety lock. RELIABLE + TRANSIENT_LOCAL depth 1,
-            // mirroring its latched publisher: it publishes once at startup and then on a change
-            // only, and this node starts after it, so a VOLATILE reader would never hear the
-            // startup sample.
-            //
-            // The price: a transient-local reader matches only a transient-local writer. Relax
-            // that publisher to VOLATILE and this stops matching SILENTLY, leaving safety_state
-            // `false` for good. Change the two together.
+            // From syncai_driver_manager. Latched: it is published at startup and then on a change
+            // only, and this node starts after it, so a VOLATILE reader would miss the value.
             _safety_locked: optional(&topics.safety_locked, "safety_locked", logger, |topic| {
                 worker.create_subscription(
                     topic.keep_last(1).reliable().transient_local(),
@@ -156,9 +145,8 @@ impl Subscriptions {
                 )
             })?,
 
-            // What the robot's own controller reports of itself, from syncai_driver_manager:
-            // the second cause of ERROR. Latched, at safety_locked's price: against a VOLATILE
-            // publisher a fault standing when this node starts is never heard.
+            // From syncai_driver_manager: what the robot's own controller reports of itself, the
+            // second cause of ERROR. Latched like safety_locked.
             _driver_status: optional(&topics.driver_status, "driver_status", logger, |topic| {
                 worker.create_subscription(
                     topic.keep_last(1).reliable().transient_local(),
@@ -187,12 +175,8 @@ impl Subscriptions {
                 )
             })?,
 
-            // From syncai_localizer: which map, has the last guess converged, and the epoch
-            // naming the estimate a confirmation was given for. Latched, for the reason and at
-            // the price safety_locked is: against a VOLATILE publisher the position could never
-            // be confirmed.
-            //
-            // The mapping session runs no localizer, so the robot stays UNINITIALIZED there.
+            // From syncai_localizer. Latched like safety_locked. The mapping session runs no
+            // localizer, so the robot stays UNINITIALIZED there.
             _localization_status: worker.create_subscription(
                 "localization_status"
                     .keep_last(1)
@@ -216,8 +200,7 @@ impl Subscriptions {
     }
 }
 
-/// Both TF topics land here: the buffer expires nothing, so it has no reason to tell static
-/// transforms from dynamic ones (see `tf.rs`).
+/// Both TF topics land here: the buffer expires nothing, so it need not tell static from dynamic.
 fn accept_tf_message(data: &mut RobotStateData, msg: TFMessage) {
     for stamped in &msg.transforms {
         let translation = &stamped.transform.translation;
